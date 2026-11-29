@@ -51,5 +51,5 @@ The port was written with substantial help from an AI coding assistant (Claude).
 - [x] Public repo: https://github.com/crylessengine/vitaVoyagerSP (fork of Rinnegatamante/vitaVoyager)
 - [x] GitHub release v1.0 with `vitaVoyagerSP.vpk`: https://github.com/crylessengine/vitaVoyagerSP/releases/tag/v1.0
 - [ ] Check the VPK contains `modules/efgame.mod`, `modules/efui.mod` and `licenses/`
-- [ ] Contact Rinnegatamante, the vitaVoyager author and VitaDB maintainer, before or when submitting
-- [ ] Fill in the VitaDB form from this page
+- [x] Rinnegatamante (vitaVoyager author, VitaDB maintainer) is reached through the submission issue below
+- [x] Submitted: https://github.com/Rinnegatamante/VitaDB-contributions/issues/378 (AI status: vibecoded)
