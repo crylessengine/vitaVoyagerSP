@@ -1,6 +1,6 @@
 # vitaVoyager-SP — working status
 
-Updated 2026-11-29. Repo: https://github.com/crylessengine/vitaVoyagerSP, branch `sp` (default).
+Updated 2026-11-29. Repo: https://github.com/crylessengine/vitaVoyagerSP. `master` = releases (v1.0 tagged and released 2026-11-29), `sp` = development; fast-forward master to sp for a release.
 
 ## How to build and test
 - Build (WSL): `<build script> "<repo as a WSL path>"`
@@ -48,7 +48,7 @@ Updated 2026-11-29. Repo: https://github.com/crylessengine/vitaVoyagerSP, branch
 
 ## Release 1.0 (public)
 - Public repo: https://github.com/crylessengine/vitaVoyagerSP (GitHub fork of Rinnegatamante/vitaVoyager; the work
-  is on the default branch `sp` on top of upstream; `master` stays = upstream). Remotes: `origin` = this fork,
+  is on top of upstream on `master` and `sp`). Remotes: `origin` = this fork,
   `upstream` = Rinnegatamante/vitaVoyager. Commit to `sp` and push normally.
 - Raven's STEF-licensed SP code is no longer in the GPL eboot: `modules/efgame.mod` / `efui.mod` are loaded at run
   time by `sp/sp_vita_loader.c` (verified in Vita3K: both modules load, menus and tour/deck01 play).
