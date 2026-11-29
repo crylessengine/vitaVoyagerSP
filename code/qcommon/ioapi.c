@@ -198,41 +198,69 @@ PS Vita: pk3 archives are read with sceIoPread at absolute offsets through a sma
 our own instead of stdio. newlib's fseek refilled a whole st_blksize block on every seek,
 and unzip seeks before nearly every read (and parses zip headers byte by byte): about
 1.8 ms per seek and 6-18 s per level load on the memory card. Here a seek only sets the
-position; data is read when needed, in VCACHE_SIZE blocks (large requests go straight to
-the caller's buffer). Read-only; handles shared via unzDupShared share one vfile.
+position; data is read when needed, through an LRU cache of VCACHE_BLOCKS blocks (large
+requests go straight to the caller's buffer). Read-only; handles shared via unzDupShared share one vfile.
 */
 #include <psp2/io/fcntl.h>
 
-#define VCACHE_SIZE (16 * 1024)
+#define VCACHE_SIZE   (16 * 1024)          /* block size, blocks start at multiples of it */
+#define VCACHE_BLOCKS 64                   /* 1 MB per open archive: keeps the zip central
+                                              directory (read for every file open) in memory */
+
+typedef struct {
+    int64_t  start;           /* file offset of the block, -1 = empty */
+    int      len;             /* valid bytes */
+    unsigned age;             /* last use, for LRU replacement */
+} vblock_t;
 
 typedef struct {
     SceUID   fd;
     int64_t  pos, size;
-    int64_t  cstart;          /* file offset of cache[0] */
-    int      clen;            /* valid bytes in cache */
     int      err;
-    unsigned char cache[VCACHE_SIZE];
+    unsigned tick;
+    int      last;            /* most recently used block */
+    vblock_t blk[VCACHE_BLOCKS];
+    unsigned char *data;      /* VCACHE_BLOCKS * VCACHE_SIZE */
 } vfile_t;
 
 static voidpf ZCALLBACK vopen_file_func (voidpf opaque, const char* filename, int mode)
 {
     vfile_t *v;
     SceUID fd;
+    int i;
     (void)opaque;
     if (filename == NULL || (mode & ZLIB_FILEFUNC_MODE_READWRITEFILTER) != ZLIB_FILEFUNC_MODE_READ)
         return NULL;                       /* the engine only reads zip files */
     fd = sceIoOpen(filename, SCE_O_RDONLY, 0);
     if (fd < 0)
         return NULL;
-    v = (vfile_t *)malloc(sizeof(vfile_t));
-    if (v == NULL) { sceIoClose(fd); return NULL; }
+    v = (vfile_t *)calloc(1, sizeof(vfile_t));
+    if (v) v->data = (unsigned char *)malloc(VCACHE_BLOCKS * VCACHE_SIZE);
+    if (v == NULL || v->data == NULL) { free(v); sceIoClose(fd); return NULL; }
     v->fd = fd;
-    v->pos = 0;
     v->size = sceIoLseek(fd, 0, SCE_SEEK_END);
-    v->cstart = 0;
-    v->clen = 0;
     v->err = v->size < 0;
+    for (i = 0; i < VCACHE_BLOCKS; i++) v->blk[i].start = -1;
     return v;
+}
+
+/* index of the cached block that starts at bstart, loading it (LRU) if needed; -1 on error */
+static int vblock_get(vfile_t *v, int64_t bstart)
+{
+    int i, victim = 0;
+    SceSSize n;
+    if (v->blk[v->last].start == bstart)
+        return v->last;
+    for (i = 0; i < VCACHE_BLOCKS; i++) {
+        if (v->blk[i].start == bstart) { v->last = i; return i; }
+        if (v->blk[i].age < v->blk[victim].age) victim = i;
+    }
+    n = sceIoPread(v->fd, v->data + (size_t)victim * VCACHE_SIZE, VCACHE_SIZE, bstart);
+    if (n < 0) { v->err = 1; v->blk[victim].start = -1; return -1; }
+    v->blk[victim].start = bstart;
+    v->blk[victim].len = (int)n;
+    v->last = victim;
+    return victim;
 }
 
 static uLong ZCALLBACK vread_file_func (voidpf opaque, voidpf stream, void* buf, uLong size)
@@ -243,22 +271,26 @@ static uLong ZCALLBACK vread_file_func (voidpf opaque, voidpf stream, void* buf,
     VSTAT_BEGIN();
     (void)opaque;
     while (size > 0) {
-        if (v->pos >= v->cstart && v->pos < v->cstart + v->clen) {
-            int64_t avail = v->cstart + v->clen - v->pos;
-            uLong n = (uLong)(avail < (int64_t)size ? avail : (int64_t)size);
-            memcpy(out, v->cache + (v->pos - v->cstart), n);
-            out += n; v->pos += n; total += n; size -= n;
-        } else if (size >= VCACHE_SIZE) {
+        int64_t bstart = v->pos & ~(int64_t)(VCACHE_SIZE - 1);
+        int i;
+        if (size >= VCACHE_SIZE && v->blk[v->last].start != bstart) {
+            /* large read (file data): straight into the caller's buffer, not cached */
             SceSSize n = sceIoPread(v->fd, out, size, v->pos);
             if (n <= 0) { if (n < 0) v->err = 1; break; }
             out += n; v->pos += n; total += (uLong)n; size -= (uLong)n;
-        } else {
-            SceSSize n;
-            v->cstart = v->pos & ~(int64_t)4095;          /* sector-aligned block */
-            n = sceIoPread(v->fd, v->cache, VCACHE_SIZE, v->cstart);
-            if (n < 0) v->err = 1;
-            v->clen = n > 0 ? (int)n : 0;
-            if (v->pos >= v->cstart + v->clen) break;     /* end of file */
+            continue;
+        }
+        i = vblock_get(v, bstart);
+        if (i < 0) break;
+        {
+            int64_t off = v->pos - bstart;
+            int64_t avail = v->blk[i].len - off;
+            uLong n;
+            if (avail <= 0) break;                      /* end of file */
+            n = (uLong)(avail < (int64_t)size ? avail : (int64_t)size);
+            memcpy(out, v->data + (size_t)i * VCACHE_SIZE + off, n);
+            v->blk[i].age = ++v->tick;
+            out += n; v->pos += n; total += n; size -= n;
         }
     }
     VSTAT_END(VS_IORD, total);
@@ -299,6 +331,7 @@ static int ZCALLBACK vclose_file_func (voidpf opaque, voidpf stream)
     vfile_t *v = (vfile_t *)stream;
     (void)opaque;
     sceIoClose(v->fd);
+    free(v->data);
     free(v);
     return 0;
 }
