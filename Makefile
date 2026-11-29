@@ -38,7 +38,7 @@ SPENG_SRC := sp/sp_integration.c sp/sp_vita_module.c sp/sp_vita_loader.c
 FFMPEG_DIR := build/ffmpeg
 BINK ?= 1
 ifeq ($(BINK),1)
-SPENG_SRC  += sp/bink_ff.c sp/vita_movie.c
+SPENG_SRC  += sp/bink_ff.c
 FFMPEG_LIBS := -L$(FFMPEG_DIR)/lib -lavformat -lavcodec -lswscale -lavutil
 BINK_DEF   := -DEFSP_BINK
 endif
@@ -116,7 +116,7 @@ LIBS = $(FFMPEG_LIBS) -Wl,--whole-archive -lSceSysmodule_stub -Wl,--no-whole-arc
 	-lSceNet_stub -lSceNetCtl_stub -lpng -lzstd -lz -lSceDisplay_stub -lSceGxm_stub \
 	-lSceCtrl_stub -lSceTouch_stub -lSceMotion_stub -lm \
 	-lSceAppUtil_stub -lScePgf_stub -ljpeg -lSceRtc_stub -lScePower_stub \
-	-lSceIme_stub -lSceAvPlayer_stub -lmathneon -lSceShaccCg_stub -lSceKernelDmacMgr_stub -Wl,--end-group
+	-lSceIme_stub -lmathneon -lSceShaccCg_stub -lSceKernelDmacMgr_stub -Wl,--end-group
 
 all: $(TARGET).vpk
 

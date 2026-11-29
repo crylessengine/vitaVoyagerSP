@@ -9,8 +9,7 @@
 //     DrawStretchRaw) and audio into an S16 FIFO;
 //   - the game thread (Bink_Update) only picks the frame that is due, copies it to the
 //     display buffer and feeds the audio FIFO to S_RawSamples (the mixer is not thread-safe).
-// cl_cin.c branches here on the .bik extension. vita_video 2 plays a converted MP4 in
-// hardware instead when one exists (sp/vita_movie.c).
+// cl_cin.c branches here on the .bik extension.
 #include "bink_ff.h"
 #include "../code/qcommon/q_shared.h"   // qboolean/byte/fileHandle_t/Q_stricmp/Q_strncpyz
 
@@ -335,15 +334,6 @@ static void bink_start_worker( binkHandle_t *b ) {
     b->eof = 1;
 }
 
-#ifdef EFSP_VITA
-// hardware MP4 replacements (sp/vita_movie.c)
-int  VitaMovie_Open( int handle, const char *name, int *outW, int *outH );
-int  VitaMovie_Owns( int handle );
-int  VitaMovie_Update( int handle, int silent, unsigned char **outBuf );
-void VitaMovie_Restart( int handle );
-void VitaMovie_Stop( int handle );
-#endif
-
 int Bink_Open( int handle, const char *name, int *outW, int *outH ) {
     binkHandle_t *b;
     char lo[MAX_QPATH];
@@ -353,29 +343,21 @@ int Bink_Open( int handle, const char *name, int *outW, int *outH ) {
     if ( b->inUse ) bink_free( b );
     memset( b, 0, sizeof( *b ) );
 
-    // vita_video: 0 = no cutscenes, 1 = original Bink from the pak (default),
-    // 2 = converted MP4 in hardware when present, else Bink
+    // vita_video: 0 = no cutscenes, 1 = play the original Bink videos (default)
     Cvar_Get( "vita_video", "1", 0x0001 /* CVAR_ARCHIVE */ );
     Cvar_Get( "vita_videolo", "0", 0x0001 );
-    // one-time switch for configs saved by 1.0 (default was 2 = converted MP4): the original
-    // videos are the default since the decoder runs on its own core
+    // one-time switch for configs saved by 1.0 (vita_video 2 selected converted MP4s, which
+    // are no longer supported)
     if ( Cvar_VariableIntegerValue( "vita_videoDefaults" ) < 1 ) {
         Cvar_Set( "vita_video", "1" );
         Cvar_Get( "vita_videoDefaults", "0", 0x0001 );
         Cvar_Set( "vita_videoDefaults", "1" );
     }
     mode = Cvar_VariableIntegerValue( "vita_video" );
-#ifdef EFSP_VITA
-    VitaMovie_Stop( handle );
-#endif
     if ( mode <= 0 ) {
         BLOG( "cutscene skipped (vita_video 0): %s", name );
         return 0;
     }
-#ifdef EFSP_VITA
-    if ( mode >= 2 && VitaMovie_Open( handle, name, outW, outH ) )
-        return 1;   // a converted MP4 exists: hardware playback
-#endif
     // vita_videolo 1: prefer the retail low-resolution variant (video/foo_lo.bik)
     n = (int)strlen( name );
     if ( Cvar_VariableIntegerValue( "vita_videolo" ) && n > 4 && n + 3 < (int)sizeof( lo ) &&
@@ -401,10 +383,6 @@ int Bink_Update( int handle, int startMs, int nowMs, int silent, unsigned char *
     int produced = 0;
     if ( outBuf ) *outBuf = NULL;
     if ( handle < 0 || handle >= MAX_BINK_HANDLES ) return 0;
-#ifdef EFSP_VITA
-    if ( VitaMovie_Owns( handle ) )
-        return VitaMovie_Update( handle, silent, outBuf );
-#endif
     b = &g_bink[handle];
     if ( !b->inUse ) return 0;
 
@@ -498,9 +476,6 @@ int Bink_Update( int handle, int startMs, int nowMs, int silent, unsigned char *
 void Bink_Restart( int handle ) {
     binkHandle_t *b;
     if ( handle < 0 || handle >= MAX_BINK_HANDLES ) return;
-#ifdef EFSP_VITA
-    if ( VitaMovie_Owns( handle ) ) { VitaMovie_Restart( handle ); return; }
-#endif
     b = &g_bink[handle];
     if ( !b->inUse ) return;
     bink_stop_worker( b );
@@ -518,9 +493,6 @@ void Bink_Restart( int handle ) {
 void Bink_Stop( int handle ) {
     binkHandle_t *b;
     if ( handle < 0 || handle >= MAX_BINK_HANDLES ) return;
-#ifdef EFSP_VITA
-    VitaMovie_Stop( handle );
-#endif
     b = &g_bink[handle];
     if ( b->inUse ) bink_free( b );
 }

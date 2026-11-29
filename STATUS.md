@@ -5,9 +5,8 @@ Updated 2026-11-29. Repo: https://github.com/crylessengine/vitaVoyagerSP. `maste
 ## How to build and test
 - Build (WSL): `<build script> "<repo as a WSL path>"`
   (copies the tree to `~/vvsp`, builds FFmpeg once if missing, then `vitaVoyagerSP.vpk`; log in `<build log>`). `make BINK=0` builds without cutscene support.
-- Cutscene MP4s: `python tools/convert_videos.py <BaseEF/pak0.pk3> builds/video <path to ffmpeg>` (gyan.dev full build), copy to `ux0:data/voyagersp/baseEF/video/`.
 - Emulator: Vita3K in `<vita3k dir>`, data in its user data folder (game data,
-  libshacccg and MP4s installed). Update the eboot by unzipping it from the VPK into `ux0\app\VOYAGERSP`.
+  libshacccg installed). Update the eboot by unzipping it from the VPK into `ux0\app\VOYAGERSP`.
   Run: `Vita3K.exe --frontend sdl -r VOYAGERSP`. **Never start/stop/restart the emulator while the user may be using
   it; ask first.** Vita3K loads the eboot at ELF addresses and has no CDRAM limit (hardware differs).
 - Logs: `ux0:data/voyagersp/efsp.log` (bridge, movie, perf, exit), `baseEF/qconsole.log` with `set logfile 2`.
@@ -17,7 +16,9 @@ Updated 2026-11-29. Repo: https://github.com/crylessengine/vitaVoyagerSP. `maste
 ## Done (all on the Vita unless noted)
 - Boot, menus, missions, map transitions, saving/loading.
 - MP3 voice/music (libmad ABI), smoother resampling, audio driver rewritten (stutter fix).
-- Cutscenes: converted MP4 via sceAvPlayer (hardware), Bink software fallback, `vita_video 0/1/2`.
+- Cutscenes: original Bink videos decoded on a worker thread (any core, below game priority), own file
+  descriptor into the pk3 (FS_VitaFileRange), 3 s watchdog; `vita_video 0/1`, `vita_videolo`. The MP4
+  re-encoding path (sceAvPlayer, tools/convert_videos.*) was removed in 1.1.
 - Perf overlay (Select+Triangle), 30 fps lock default (Select+Square), perf log to
   `ux0:data/voyagersp/perf.log` (Select+Circle, `vita_perflog`, works with the overlay hidden), `vita_msaa`.
 - White windows/viewscreens and loading screens: video frames were written into the wrong texture
@@ -52,5 +53,4 @@ Updated 2026-11-29. Repo: https://github.com/crylessengine/vitaVoyagerSP. `maste
   `upstream` = Rinnegatamante/vitaVoyager. Commit to `sp` and push normally.
 - Raven's STEF-licensed SP code is no longer in the GPL eboot: `modules/efgame.mod` / `efui.mod` are loaded at run
   time by `sp/sp_vita_loader.c` (verified in Vita3K: both modules load, menus and tour/deck01 play).
-- Docs: README (install, cutscene guide, known issues), CREDITS.md, LICENSES/, docs/VITADB.md (listing + checklist),
-  `tools/convert_videos.bat`.
+- Docs: README (install, cutscene guide, known issues), CREDITS.md, LICENSES/, docs/VITADB.md (listing + checklist).

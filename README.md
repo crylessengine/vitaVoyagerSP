@@ -20,7 +20,7 @@ The full campaign runs on a real PS Vita: menus, missions, map changes, saving a
 
 ### Known issues
 
-1. **Long loading times.** A level load takes about 50-80 seconds on a Vita. Sound loading and texture decoding are the largest parts.
+1. **Loading times.** A level load takes about 30-45 seconds on a Vita (50-100 seconds in 1.0). Texture decoding and building the level geometry are the largest parts now.
 2. **Black star background.** Sky boxes are not drawn, so space seen through windows and viewscreens (for example the Voyager bridge viewscreen and the Virtual Voyager decks) and some skylights show solid black.
 3. **Frame rate can fall below 30 fps** in heavier areas. The game is CPU-bound on the main thread; the GPU is not the limit.
 
@@ -53,8 +53,7 @@ Steps:
 3. Copy the four pak files into `ux0:data/voyagersp/baseEF/`. If you already have the vitaVoyager (Holomatch)
    port installed with its paks in `ux0:data/voyager/baseEF/`, you can skip this: the game uses those paks when
    its own folder has none. Saves and settings still go to `ux0:data/voyagersp/`.
-4. Optional: convert the cutscenes (see below).
-5. Launch **Elite Force SP** from LiveArea.
+4. Launch **Elite Force SP** from LiveArea.
 
 You do not need the retail `efgamex86.dll`; the game modules are inside the VPK.
 
@@ -66,53 +65,12 @@ Logs, for bug reports:
 
 Settings are saved to `ux0:data/voyagersp/baseEF/efspconfig.cfg`.
 
-<a id="cutscene-conversion"></a>
-## Cutscene conversion (optional)
+## Cutscenes
 
-The original Bink videos are decoded in software on the Vita's CPU and play slowly. If you convert them once on a PC to H.264 MP4, the Vita plays them in hardware at full speed. Without converted files the game falls back to the Bink videos.
-
-You need:
-
-- Python 3.
-- An ffmpeg build with the Bink decoder and libx264.
-
-The videos are encoded anamorphically at 960x544; the engine draws them into a 4:3 area, so they appear at the correct aspect.
-
-### Windows
-
-1. Install [Python 3](https://www.python.org/) (tick "Add python to PATH").
-2. Download an ffmpeg "full" build, for example from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/), and unpack it.
-3. Check the build (in a Command Prompt):
-   ```
-   ffmpeg -decoders | findstr bink
-   ffmpeg -encoders | findstr libx264
-   ```
-   Both commands must print a line.
-4. Run `tools\convert_videos.bat "<game>\BaseEF\pak0.pk3" "<path to ffmpeg.exe>"`, or start it without arguments and it asks for the paths. It writes the MP4 files to a `video` folder next to the script. A third argument sets another output folder.
-
-Equivalent command without the wrapper:
-
-```
-python tools\convert_videos.py "<game>\BaseEF\pak0.pk3" out "<path to ffmpeg.exe>"
-```
-
-### Linux and macOS
-
-The ffmpeg from most Linux distributions has both the Bink decoder and libx264; on macOS use Homebrew's `ffmpeg`. Check:
-
-```sh
-ffmpeg -decoders | grep bink
-ffmpeg -encoders | grep libx264
-python3 tools/convert_videos.py "<game>/BaseEF/pak0.pk3" out <path to ffmpeg>
-```
-
-The last argument may be omitted if `ffmpeg` is in your PATH.
-
-### Copy to the Vita
-
-Copy `out/*.mp4` (or the contents of the `video` folder) to `ux0:data/voyagersp/baseEF/video/`. The `vita_video` setting (see below) selects which videos are used; the default (2) uses an MP4 when present and Bink otherwise.
-
-**The converted videos are the game's copyrighted content. Use them for yourself only; never share or upload them.**
+The original Bink videos from the game's pak files play directly; nothing needs converting. They are decoded
+in software on a separate CPU core while the game runs (`sp/bink_ff.c`), at full resolution. If they ever
+stutter, `vita_videolo 1` switches to the game's low-resolution `_lo` videos. Each video writes its frame and
+decode-time statistics to `efsp.log`.
 
 ## Controls and settings
 
@@ -148,7 +106,8 @@ To restore these defaults after rebinding, set `in_vitaDefaults 0` and restart.
 | `vita_fpslock 0/30` | 30 FPS lock, paced to the display's vertical refresh (same as Select + Square) |
 | `vita_perflog 0/1` | Performance log off/on (same as Select + Circle), see below |
 | `vita_msaa 4/2/0` | Multisample anti-aliasing level. Lower values cost less GPU time. Takes effect after restarting the game. |
-| `vita_video 0/1/2` | Cutscenes: `0` none, `1` original Bink from the pak (software, uses the low-res `_lo` videos), `2` converted MP4 decoded in hardware when present, otherwise Bink (default) |
+| `vita_video 0/1` | Cutscenes: `0` skip them, `1` play the original videos (default) |
+| `vita_videolo 0/1` | `1` plays the game's low-resolution `_lo` videos instead of the full-resolution ones |
 
 ## Performance overlay
 

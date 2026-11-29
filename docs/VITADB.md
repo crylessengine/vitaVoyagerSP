@@ -20,20 +20,19 @@ The port was written with substantial help from an AI coding assistant (Claude).
 
 - `libshacccg.suprx` in `ur0:data/` (extract it yourself; not included)
 - Retail game data: `pak0.pk3`, `pak1.pk3`, `pak2.pk3`, `pak3.pk3` from the BaseEF folder of the GOG or CD version, copied to `ux0:data/voyagersp/baseEF/`
-- Optional: cutscenes converted to H.264 MP4 on a PC (see the README), copied to `ux0:data/voyagersp/baseEF/video/`
 
 ## Changelog
 
 **v1.0** - first release
 - Full single-player campaign, with saving and loading
 - Voice-over and music
-- Hardware-decoded cutscenes (converted MP4; original Bink videos play in software as a fallback)
+- Cutscenes: the original Bink videos, decoded on a separate CPU core
 - 30 fps lock
 - Performance overlay and performance log
 
 ## Known issues
 
-1. Long loading times: a level load takes about 50-80 seconds.
+1. Loading times: a level load takes about 30-45 seconds.
 2. Black star background: sky boxes are not drawn, so space seen through windows and viewscreens (e.g. the Voyager bridge, Virtual Voyager decks) and some skylights is solid black.
 3. The frame rate can fall below 30 fps in heavier areas (CPU-bound).
 4. Mirrors render black; save-game thumbnails are blank.

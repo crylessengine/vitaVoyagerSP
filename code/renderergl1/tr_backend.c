@@ -728,12 +728,6 @@ void	RB_SetGL2D (void) {
 
 
 #ifdef __PSP2__
-// Hardware movie frames (sp/vita_movie.c). The movie module hands over the newest decoded
-// frame here and passes the same pointer as DrawStretchRaw's data, which RE_StretchRaw
-// recognizes and maps directly instead of uploading.
-static const void *vitaMovieFrame;
-static int vitaMovieW, vitaMovieH;
-
 // Bind the cinematic scratch texture on unit 0 for real. GL_Bind trusts glState's cache,
 // which the SMP render thread shares; when it already "had" the scratch texture, vitaGL could
 // still have another texture bound (sky box, loading picture), and the frame data / GXM
@@ -747,21 +741,6 @@ static void R_VitaBindScratch( int client ) {
 	glState.currenttextures[0] = texnum;
 }
 
-void R_VitaMovieSetFrame( const void *data, int width, int height ) {
-	vitaMovieFrame = data;
-	vitaMovieW = width;
-	vitaMovieH = height;
-}
-
-// Movie finished: the cinematic texture's descriptor still points at freed movie memory, so
-// force the next cinematic upload to recreate the texture.
-void R_VitaMovieEnd( int client ) {
-	vitaMovieFrame = NULL;
-	if ( client >= 0 && client < 32 && tr.scratchImage[client] ) {
-		tr.scratchImage[client]->width = 0;
-		tr.scratchImage[client]->height = 0;
-	}
-}
 #endif
 
 /*
@@ -794,30 +773,7 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, const byte *
 
 		// (no RB_EndSurface here: tess belongs to the render thread with r_smp, and this path
 		// only queues a normal stretch-pic command)
-		if ( data && data == vitaMovieFrame ) {
-			// hardware-decoded movie frame (sp/vita_movie.c): point the cinematic texture's
-			// GXM descriptor at the YUV frame in GPU memory, no upload or conversion
-			SceGxmTexture *gxmTex;
-			R_VitaBindScratch( client );
-			if ( tr.scratchImage[client]->width != vitaMovieW || tr.scratchImage[client]->height != vitaMovieH ) {
-				// give vitaGL a texture object of the right size first
-				tr.scratchImage[client]->width = tr.scratchImage[client]->uploadWidth = vitaMovieW;
-				tr.scratchImage[client]->height = tr.scratchImage[client]->uploadHeight = vitaMovieH;
-				qglTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, vitaMovieW, vitaMovieH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
-				qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
-				qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
-				qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
-				qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
-			}
-			gxmTex = vglGetGxmTexture( GL_TEXTURE_2D );
-			if ( gxmTex ) {
-				sceGxmTextureInitLinear( gxmTex, data, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, vitaMovieW, vitaMovieH, 0 );
-				sceGxmTextureSetMinFilter( gxmTex, SCE_GXM_TEXTURE_FILTER_LINEAR );
-				sceGxmTextureSetMagFilter( gxmTex, SCE_GXM_TEXTURE_FILTER_LINEAR );
-			}
-		} else {
-			RE_UploadCinematic( w, h, cols, rows, data, client, dirty );
-		}
+		RE_UploadCinematic( w, h, cols, rows, data, client, dirty );
 		Com_sprintf( shaderName, sizeof( shaderName ), "*cinematic%d", client );
 		hShader = RE_RegisterShaderFromImage( shaderName, LIGHTMAP_2D, tr.scratchImage[client], qfalse );
 		{
