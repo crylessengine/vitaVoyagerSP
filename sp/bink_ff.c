@@ -93,6 +93,10 @@ typedef struct {
     // main side
     int              audioPrimed;
     int              endMsec;
+    int              openMsec;       // Sys_Milliseconds at the first update (watchdog)
+    int              firstFrameMsec; // time to the first shown frame, 0 = none yet
+    int              nextLogMsec;    // progress log during the first seconds
+    volatile int     workerAlive;    // set by the worker once it runs
     // stats (written by the worker, read by main at close)
     uint64_t         decUs, decMaxUs;
     long             shown, skipped;
@@ -282,6 +286,7 @@ static void bink_push_audio( binkHandle_t *b ) {
 static int bink_worker( SceSize args, void *argp ) {
     binkHandle_t *b = *(binkHandle_t **)argp;
     (void)args;
+    b->workerAlive = 1;
     while ( !b->stop ) {
         if ( b->eof || b->vw - b->vr >= NUM_SLOTS ) {           // queue full: wait for main
             sceKernelDelayThread( 2000 );
@@ -318,8 +323,8 @@ static int bink_worker( SceSize args, void *argp ) {
 
 static void bink_start_worker( binkHandle_t *b ) {
     binkHandle_t *arg = b;
-    b->thread = sceKernelCreateThread( "bink decode", bink_worker, 0x10000100, 0x40000, 0,
-                                       SCE_KERNEL_CPU_MASK_USER_2, NULL );
+    // any core, one step below the default user priority so it never starves the game thread
+    b->thread = sceKernelCreateThread( "bink decode", bink_worker, 0x10000101, 0x40000, 0, 0, NULL );
     if ( b->thread > 0 && sceKernelStartThread( b->thread, sizeof( arg ), &arg ) >= 0 ) {
         b->started = 1;
         return;
@@ -405,7 +410,26 @@ int Bink_Update( int handle, int startMs, int nowMs, int silent, unsigned char *
 
     if ( !b->started && !b->eof ) {
         b->wantAudio = ( b->adec && !silent );
+        b->openMsec = Sys_Milliseconds();
+        b->nextLogMsec = b->openMsec + 500;
         bink_start_worker( b );
+    }
+    // progress log for the first 3 s, and a watchdog: never hang the game on a cutscene
+    {
+        int now = Sys_Milliseconds();
+        if ( b->openMsec && now >= b->nextLogMsec && now - b->openMsec <= 3000 ) {
+            BLOG( "%s +%d ms: worker %s, decoded %ld, shown %ld, audio %u/%u",
+                b->name, now - b->openMsec, b->workerAlive ? "running" : "NOT RUNNING",
+                b->framesDecoded, b->shown, b->aw, b->ar );
+            b->nextLogMsec = now + 500;
+        }
+        if ( b->openMsec && !b->firstFrameMsec && now - b->openMsec > 3000 ) {
+            BLOG( "%s: no frame after 3 s (worker %s, decoded %ld) - skipping the video",
+                b->name, b->workerAlive ? "running" : "not running", b->framesDecoded );
+            bink_stop_worker( b );
+            b->eof = 1;
+            return 0;
+        }
     }
 
     // audio: keep the mixer's raw stream a cushion ahead of the DMA clock
@@ -447,6 +471,10 @@ int Bink_Update( int handle, int startMs, int nowMs, int silent, unsigned char *
             b->vr = last + 1;              // release the shown and skipped slots to the worker
             b->shown++;
             produced = 1;
+            if ( !b->firstFrameMsec ) {
+                b->firstFrameMsec = Sys_Milliseconds() - b->openMsec + 1;
+                BLOG( "%s: first frame after %d ms", b->name, b->firstFrameMsec - 1 );
+            }
         }
     }
     if ( produced && outBuf ) *outBuf = b->rgba;
@@ -483,6 +511,7 @@ void Bink_Restart( int handle ) {
     b->vw = b->vr = b->aw = b->ar = 0;
     b->eof = 0;
     b->endMsec = 0;
+    b->openMsec = b->firstFrameMsec = b->nextLogMsec = 0;
     b->audioPrimed = 0;   // re-prime the raw-audio clock on the next update
 }
 

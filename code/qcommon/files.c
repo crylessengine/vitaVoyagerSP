@@ -2106,11 +2106,16 @@ qboolean FS_VitaFileRange( const char *qpath, char *ospath, int ospathSize, long
 			fileInPack_t *pakFile = pak->hashTable[ FS_HashFileName( qpath, pak->hashSize ) ];
 			for ( ; pakFile; pakFile = pakFile->next ) {
 				uLong pos; int method;
+				unzFile z;
 				if ( FS_FilenameCompare( pakFile->name, qpath ) ) continue;
-				unzSetOffset( pak->handle, pakFile->pos );
-				if ( unzOpenCurrentFile( pak->handle ) != UNZ_OK ) return qfalse;
-				if ( unzGetCurrentFileDataPos( pak->handle, &pos, &method ) != UNZ_OK ) method = -1;
-				unzCloseCurrentFile( pak->handle );
+				// own zip state: another file may be open on pak->handle right now
+				z = unzDupShared( pak->handle );
+				if ( !z ) return qfalse;
+				unzSetOffset( z, pakFile->pos );
+				if ( unzOpenCurrentFile( z ) != UNZ_OK ) { unzClose( z ); return qfalse; }
+				if ( unzGetCurrentFileDataPos( z, &pos, &method ) != UNZ_OK ) method = -1;
+				unzCloseCurrentFile( z );
+				unzClose( z );
 				if ( method != 0 ) return qfalse;
 				Q_strncpyz( ospath, pak->pakFilename, ospathSize );
 				*offset = (long)pos;
