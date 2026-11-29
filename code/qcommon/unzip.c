@@ -533,6 +533,26 @@ extern int ZEXPORT unzClose (file)
   stream open. Avoids re-opening the archive and searching its central directory per file
   (very slow on the PS Vita memory card).
 */
+/*
+  After unzOpenCurrentFile and before any read: absolute offset of the current file's data
+  in the archive, and its compression method (0 = stored). Returns 0 on success.
+*/
+extern int ZEXPORT unzGetCurrentFileDataPos (file, pos, method)
+    unzFile file;
+    uLong *pos;
+    int *method;
+{
+    unz_s* s;
+    if (file==NULL)
+        return UNZ_PARAMERROR;
+    s=(unz_s*)file;
+    if (s->pfile_in_zip_read==NULL)
+        return UNZ_PARAMERROR;
+    *pos = s->pfile_in_zip_read->pos_in_zipfile + s->pfile_in_zip_read->byte_before_the_zipfile;
+    *method = (int)s->cur_file_info.compression_method;
+    return UNZ_OK;
+}
+
 extern unzFile ZEXPORT unzDupShared (file)
     unzFile file;
 {

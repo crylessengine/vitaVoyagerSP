@@ -17,6 +17,7 @@ the swap-wait share of the frame plus the GPU clock.
 #include <malloc.h>
 #include "../client/client.h"
 #include "psp2_vstat.h"
+#include "vita_version.h"      // VITA_BUILD (Makefile)
 
 extern SceUID renderThreadHandle;   // psp2_glimp.c (only valid when r_smp spawned it)
 SceUID psp2_audioThread;            // set by psp2_snd.c
@@ -38,7 +39,7 @@ static uint64_t     lastSampleUs, lastSwapUs;
 static int          frames, lastFrameUs;
 static float        fps, frameMs, frameMsMax, swapPct;
 static float        frameMsMaxAcc;
-#define PERF_LINES 8
+#define PERF_LINES 9
 static char         lines[PERF_LINES][64];
 
 static cvar_t *vita_fpslock;
@@ -60,7 +61,7 @@ static void PERF_LogSync( void ) {
 	if ( want ) {
 		perfLogFile = fopen( PERF_LOG_PATH, "a" );
 		if ( perfLogFile ) {
-			fprintf( perfLogFile, "# log start t=%.1fs  fields: t fps avgms maxms main%% rend%% audio%% gpuwait%% "
+			fprintf( perfLogFile, "# log start v" PRODUCT_VERSION " " VITA_BUILD " t=%.1fs  fields: t fps avgms maxms main%% rend%% audio%% gpuwait%% "
 				"armMHz gpuMHz heapMB vramMB lock\n", sceKernelGetProcessTimeWide() / 1e6 );
 			fflush( perfLogFile );
 		}
@@ -150,6 +151,10 @@ void PERF_Init( void ) {
 		Cvar_Set( "vita_perfDefaults", "1" );
 	}
 	pt_main.uid = sceKernelGetThreadId();
+	{
+		FILE *f = fopen( "ux0:data/voyagersp/efsp.log", "a" );
+		if ( f ) { fprintf( f, "[efsp I/build] vitaVoyagerSP v" PRODUCT_VERSION " " VITA_BUILD "\n" ); fclose( f ); }
+	}
 }
 
 void PERF_Toggle( void ) {
@@ -270,6 +275,7 @@ static void PERF_Sample( void ) {
 	else
 		Com_sprintf( lines[6], sizeof( lines[6] ), "LOCK 30 fps off (Sel+Sq)" );
 	Com_sprintf( lines[7], sizeof( lines[7] ), "LOG %s  (Sel+Ci)", vita_perflog->integer ? "ON " : "off" );
+	Com_sprintf( lines[8], sizeof( lines[8] ), "v%s %s", PRODUCT_VERSION, VITA_BUILD );
 
 	PERF_LogSync();
 	if ( perfLogFile && fps > 0.0f ) {

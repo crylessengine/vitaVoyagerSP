@@ -2087,6 +2087,54 @@ long FS_ReadFileDir(const char *qpath, void *searchPath, qboolean unpure, void *
 	return len;
 }
 
+#ifdef __PSP2__
+/*
+=================
+FS_VitaFileRange
+
+Where the bytes of a game file live on the card, for readers that must not go through the
+(single-threaded) FS, e.g. the threaded Bink decoder: OS path, offset and length of the file
+if it is stored contiguously (a loose file, or an uncompressed pk3 member). Follows the normal
+search order. Returns qfalse if the file is missing or deflate-compressed.
+=================
+*/
+qboolean FS_VitaFileRange( const char *qpath, char *ospath, int ospathSize, long *offset, long *length ) {
+	searchpath_t *search;
+	for ( search = fs_searchpaths; search; search = search->next ) {
+		if ( search->pack ) {
+			pack_t *pak = search->pack;
+			fileInPack_t *pakFile = pak->hashTable[ FS_HashFileName( qpath, pak->hashSize ) ];
+			for ( ; pakFile; pakFile = pakFile->next ) {
+				uLong pos; int method;
+				if ( FS_FilenameCompare( pakFile->name, qpath ) ) continue;
+				unzSetOffset( pak->handle, pakFile->pos );
+				if ( unzOpenCurrentFile( pak->handle ) != UNZ_OK ) return qfalse;
+				if ( unzGetCurrentFileDataPos( pak->handle, &pos, &method ) != UNZ_OK ) method = -1;
+				unzCloseCurrentFile( pak->handle );
+				if ( method != 0 ) return qfalse;
+				Q_strncpyz( ospath, pak->pakFilename, ospathSize );
+				*offset = (long)pos;
+				*length = (long)pakFile->len;
+				return qtrue;
+			}
+		} else if ( search->dir ) {
+			FILE *f;
+			const char *p = FS_BuildOSPath( search->dir->path, search->dir->gamedir, qpath );
+			if ( !FS_LooseMayExist( search->dir, qpath ) ) continue;
+			f = Sys_FOpen( p, "rb" );
+			if ( !f ) continue;
+			fseek( f, 0, SEEK_END );
+			*length = ftell( f );
+			fclose( f );
+			Q_strncpyz( ospath, p, ospathSize );
+			*offset = 0;
+			return qtrue;
+		}
+	}
+	return qfalse;
+}
+#endif
+
 /*
 ============
 FS_ReadFile

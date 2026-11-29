@@ -52,7 +52,7 @@ LIBMAD_SRC := $(addprefix $(E)/libmad-0.15.1b/, bit.c fixed.c frame.c huffman.c 
 ENGINE_C := $(CLIENT_SRC) $(QCOMMON_SRC) $(SERVER_SRC) $(BOTLIB_SRC) $(RCOMMON_SRC) \
 	$(RGL1_SRC) $(PSP2_SRC) $(SYS_SRC) $(SPENG_SRC) $(LIBMAD_SRC)
 
-INCLUDES := $(E)/renderercommon $(E)/qcommon $(E)/botlib $(E)/client $(E)/server \
+INCLUDES := build/obj $(E)/renderercommon $(E)/qcommon $(E)/botlib $(E)/client $(E)/server \
 	$(E)/renderergl1 $(E)/psp2 $(E)/sys sp $(E)/libmad-0.15.1b $(E)/libmad-0.15.1b/include \
 	$(FFMPEG_DIR)/include
 
@@ -193,7 +193,16 @@ build/obj/spmod_syms.o: build/obj/spmod_syms.S
 # license texts shipped inside the VPK (licenses/)
 VPK_DOCS := $(wildcard LICENSES/GPL-2.0.txt LICENSES/STEF-Game-Source-License.txt LICENSES/README.md CREDITS.md)
 
+# Build version shown in the perf overlay. GIT_VERSION can be passed on the make command line
+# (the build helper does, because the WSL build copy has no .git); rewritten only when it changes.
+build/obj/vita_version.h: FORCE
+	@mkdir -p build/obj
+	@echo '#define VITA_BUILD "$(GIT_VERSION)"' > $@.tmp
+	@cmp -s $@.tmp $@ || mv $@.tmp $@; rm -f $@.tmp
+build/obj/engine/code/psp2/psp2_perf.o: build/obj/vita_version.h
+FORCE:
+
 clean:
 	@rm -rf build/obj $(TARGET).velf $(TARGET).elf $(TARGET).elf.unstripped.elf $(TARGET).vpk build/eboot.bin ./param.sfo
 
-.PHONY: all clean
+.PHONY: all clean FORCE

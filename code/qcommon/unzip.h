@@ -154,6 +154,7 @@ extern unzFile ZEXPORT unzOpen2 OF((const char *path,
 extern int ZEXPORT unzClose OF((unzFile file));
 
 extern unzFile ZEXPORT unzDupShared OF((unzFile file));
+extern int ZEXPORT unzGetCurrentFileDataPos OF((unzFile file, uLong *pos, int *method));
 /* Second handle sharing an open zip file's stream (single-threaded use); see unzip.c. */
 /*
   Close a ZipFile opened with unzipOpen.
