@@ -192,7 +192,7 @@ qboolean Sys_LowPhysicalMemory(void) {
 Sys_Basename
 ==================
 */
-const char *Sys_Basename(char *path) {
+const char *Sys_Basename(const char *path) {
     char *p = strrchr(path, '/');
     return p ? p + 1 : (char *) path;
 }
@@ -202,7 +202,7 @@ const char *Sys_Basename(char *path) {
 Sys_Dirname
 ==================
 */
-const char *Sys_Dirname(char *path) {
+static const char *Sys_DirnameInPlace(char *path) {
     static const char dot[] = ".";
     char *last_slash;
 
@@ -251,6 +251,13 @@ const char *Sys_Dirname(char *path) {
         path = (char *) dot;
 
     return path;
+}
+
+// qcommon.h declares Sys_Dirname(const char *); dirname-style trimming needs a writable copy.
+const char *Sys_Dirname(const char *path) {
+    static char buf[MAX_OSPATH];
+    Q_strncpyz(buf, path ? path : "", sizeof(buf));
+    return Sys_DirnameInPlace(buf);
 }
 
 /*

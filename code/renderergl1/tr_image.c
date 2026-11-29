@@ -1045,6 +1045,25 @@ image_t	*R_FindImageFile( const char *name, imgType_t type, imgFlags_t flags )
 	//
 	// load the pic from disk
 	//
+#ifdef __PSP2__
+	{
+		extern uint64_t Vita_Now( void );
+		extern uint64_t vstat_imgDecodeUs, vstat_imgUploadUs;
+		extern int vstat_imgCount;
+		uint64_t t0 = Vita_Now(), t1;
+		R_LoadImage( name, &pic, &width, &height );
+		t1 = Vita_Now();
+		vstat_imgDecodeUs += t1 - t0;
+		if ( pic == NULL ) {
+			return NULL;
+		}
+		image = R_CreateImage( ( char * ) name, pic, width, height, type, flags, 0 );
+		vstat_imgUploadUs += Vita_Now() - t1;
+		vstat_imgCount++;
+		ri.Free( pic );
+		return image;
+	}
+#endif
 	R_LoadImage( name, &pic, &width, &height );
 	if ( pic == NULL ) {
 		return NULL;

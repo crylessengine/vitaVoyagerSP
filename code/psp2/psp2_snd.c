@@ -22,6 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include <stdlib.h>
 #include <stdio.h>
+#include <string.h>
 #include <vitasdk.h>
 
 #include "../qcommon/q_shared.h"
@@ -30,26 +31,42 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 qboolean snd_inited = qfalse;
 
 #define SAMPLE_RATE   48000
-#define AUDIOSIZE 16384
+// Ring the mixer paints into (mono 16-bit) and the chunk size handed to the hardware.
+// The output thread copies one chunk at a time out of the ring and reports that position
+// as the DMA read point, so the mixer (s_mixahead ahead of it) never overwrites audio that
+// is queued or playing. The old code submitted the whole buffer every call and estimated
+// the play position from the RTC clock, which made the sound stutter.
+#define RING_SAMPLES  16384
+#define CHUNK_SAMPLES 1024
+#define AUDIOSIZE     ( RING_SAMPLES * 2 )
 
 SceRtcTick initial_tick;
 float tickRate;
 int chn = -1;
 qboolean stop_audio = qfalse;
 uint8_t *audiobuffer;
+static volatile int ringReadPos;   // next sample (in ring) the output thread will submit
 
 static int audio_thread(int args, void *argp)
 {
-	chn = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, AUDIOSIZE / 2, SAMPLE_RATE, SCE_AUDIO_OUT_MODE_MONO);
+	static int16_t chunk[2][CHUNK_SAMPLES];
+	int cur = 0;
+
+	chn = sceAudioOutOpenPort(SCE_AUDIO_OUT_PORT_TYPE_MAIN, CHUNK_SAMPLES, SAMPLE_RATE, SCE_AUDIO_OUT_MODE_MONO);
 	sceAudioOutSetConfig(chn, -1, -1, -1);
 	int vol[] = {32767, 32767};
 	sceAudioOutSetVolume(chn, SCE_AUDIO_VOLUME_FLAG_L_CH | SCE_AUDIO_VOLUME_FLAG_R_CH, vol);
-	
+
 	while (!stop_audio)
 	{
-		sceAudioOutOutput(chn, audiobuffer);
+		int pos = ringReadPos;
+		memcpy(chunk[cur], audiobuffer + pos * 2, CHUNK_SAMPLES * 2);
+		// the chunk is ours now; let the mixer reuse that part of the ring
+		ringReadPos = (pos + CHUNK_SAMPLES) % RING_SAMPLES;
+		sceAudioOutOutput(chn, chunk[cur]);   // blocks while the previous chunk plays
+		cur ^= 1;
 	}
-	 
+
 	sceAudioOutReleasePort(chn);
 	free(audiobuffer);
 
@@ -72,15 +89,17 @@ qboolean SNDDMA_Init(void)
 	dma.samplebits = 16;
 	dma.speed = SAMPLE_RATE;
 	dma.channels = 1;
-	dma.samples = AUDIOSIZE / 2;
+	dma.samples = RING_SAMPLES;
 	dma.fullsamples = dma.samples / dma.channels;
 	dma.submission_chunk = 1;
-	dma.buffer = audiobuffer = malloc(AUDIOSIZE);
+	dma.buffer = audiobuffer = calloc(1, AUDIOSIZE);
 	dma.isfloat = 0;
 	
 	tickRate = 1.0f / sceRtcGetTickResolution();
+	extern SceUID psp2_audioThread;
 	
 	SceUID audiothread = sceKernelCreateThread("Audio Thread", (void*)&audio_thread, 0x10000100, 0x10000, 0, 0, NULL);
+	psp2_audioThread = audiothread;   // perf overlay (psp2_perf.c)
 	int res = sceKernelStartThread(audiothread, sizeof(audiothread), &audiothread);
 	if (res != 0){
 		Com_Printf("Failed to init audio thread (0x%x)\n", res);
@@ -101,13 +120,9 @@ SNDDMA_GetDMAPos
 int SNDDMA_GetDMAPos(void)
 {
 	if (!snd_inited) return 0;
-	
-	SceRtcTick tick;
-	sceRtcGetCurrentTick(&tick);
-	const unsigned int deltaTick  = tick.tick - initial_tick.tick;
-	const float deltaSecond = deltaTick * tickRate;
-	uint64_t samplepos = deltaSecond * SAMPLE_RATE;
-	return samplepos;
+	// real read position of the output thread (wraps at dma.samples, which the
+	// engine turns into a monotonic sound time)
+	return ringReadPos;
 }
 
 /*

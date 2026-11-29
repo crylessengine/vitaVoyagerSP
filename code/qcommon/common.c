@@ -327,9 +327,21 @@ void QDECL Com_Error( int code, const char *fmt, ... ) {
 		// make sure we can get at our local stuff
 		FS_PureServerSetLoadedPaks("", "");
 		com_errorEntered = qfalse;
+#ifdef ELITEFORCE
+		if ( code == ERR_SERVERDISCONNECT ) {
+			Cbuf_AddText(va("err_dialog \"%s\"\n", com_errorMessage));
+		}
+#endif
 		longjmp (abortframe, -1);
 	} else if (code == ERR_DROP) {
+#ifdef ELITEFORCE
+		Com_Printf( S_COLOR_RED "********************\n"
+		            S_COLOR_MAGENTA "ERROR: %s\n"
+		            S_COLOR_RED "********************\n",
+		            com_errorMessage );
+#else
 		Com_Printf ("********************\nERROR: %s\n********************\n", com_errorMessage);
+#endif
 		VM_Forced_Unload_Start();
 		SV_Shutdown (va("Server crashed: %s",  com_errorMessage));
 		if ( restartClient ) {
@@ -340,6 +352,9 @@ void QDECL Com_Error( int code, const char *fmt, ... ) {
 		VM_Forced_Unload_Done();
 		FS_PureServerSetLoadedPaks("", "");
 		com_errorEntered = qfalse;
+#ifdef ELITEFORCE
+		Cbuf_AddText(va("err_dialog \"%s\"\n", com_errorMessage));
+#endif
 		longjmp (abortframe, -1);
 	} else if ( code == ERR_NEED_CD ) {
 		VM_Forced_Unload_Start();
@@ -2382,6 +2397,98 @@ void Com_ExecuteCfg(void)
 		Cbuf_Execute();
 		Cbuf_ExecuteText(EXEC_NOW, "exec autoexec.cfg\n");
 		Cbuf_Execute();
+
+#ifdef __ANDROID__
+		// One-time Android control/graphics defaults. autoexec.cfg runs every
+		// boot AFTER hmconfig.cfg, so putting binds/setas there would clobber
+		// anything the user changes in the settings menus. Instead the
+		// defaults live in android_defaults.cfg and are applied exactly once
+		// per defaults VERSION (bump when the shipped defaults change); from
+		// then on hmconfig.cfg (CVAR_ARCHIVE + saved binds) owns them.
+#define ANDROID_DEFAULTS_VERSION 4   // v4: re-assert defaults after stamp-persistence fix
+		if ( Cvar_VariableIntegerValue( "in_androidDefaults" ) < ANDROID_DEFAULTS_VERSION )
+		{
+			Cbuf_ExecuteText(EXEC_NOW, "exec android_defaults.cfg\n");
+			Cbuf_Execute();
+			Cvar_Get( "in_androidDefaults", "0", CVAR_ARCHIVE );
+			Cvar_Set( "in_androidDefaults", XSTRING( ANDROID_DEFAULTS_VERSION ) );
+		}
+#elif defined( ELITEFORCE ) && defined( __PSP2__ )
+		// One-time PS Vita control defaults (key names from cl_keys.c / psp2_input.c:
+		// START=ESCAPE, SELECT=ENTER, right stick = look via the mouse path). Same
+		// one-shot stamp scheme as Android so Controls-menu rebinds persist.
+#define VITA_DEFAULTS_VERSION 1
+		if ( Cvar_VariableIntegerValue( "in_vitaDefaults" ) < VITA_DEFAULTS_VERSION )
+		{
+			Cbuf_AddText(
+				"seta cl_run 1\n"
+				"seta cl_freelook 1\n"
+				"seta sensitivity 5\n"
+				"bind RTRIGGER \"+attack\"\n"
+				"bind LTRIGGER \"+altattack\"\n"
+				"bind CROSS \"+moveup\"\n"
+				"bind CIRCLE \"+movedown\"\n"
+				"bind SQUARE \"+use\"\n"
+				"bind TRIANGLE \"weapnext\"\n"
+				"bind UPARROW \"weapnext\"\n"
+				"bind DOWNARROW \"weapprev\"\n"
+				"bind LEFTARROW \"+speed\"\n"
+				"bind RIGHTARROW \"centerview\"\n"
+				"bind LANALOG_UP \"+forward\"\n"
+				"bind LANALOG_DOWN \"+back\"\n"
+				"bind LANALOG_LEFT \"+moveleft\"\n"
+				"bind LANALOG_RIGHT \"+moveright\"\n" );
+			Cbuf_Execute();
+			Cvar_Get( "in_vitaDefaults", "0", CVAR_ARCHIVE );
+			Cvar_Set( "in_vitaDefaults", XSTRING( VITA_DEFAULTS_VERSION ) );
+		}
+#elif defined( ELITEFORCE ) && defined( __linux__ )
+		// One-time DESKTOP input defaults: the same EF1 dual-analog gamepad
+		// binds the Android build installs, applied in code because the
+		// desktop port has no shipped baseEF/*.cfg (that directory is the
+		// user's retail data). Keyboard + mouse retail binds still come from
+		// the game's own default.cfg inside pak0.  Same one-shot stamp
+		// scheme as Android so user rebinds in the Controls menu persist.
+#define DESKTOP_DEFAULTS_VERSION 1
+		if ( Cvar_VariableIntegerValue( "in_desktopDefaults" ) < DESKTOP_DEFAULTS_VERSION )
+		{
+			Cbuf_AddText(
+				"seta in_joystick 1\n"
+				"seta in_joystickUseAnalog 1\n"
+				"seta joy_threshold 0.15\n"
+				"seta j_forward -0.004\n"
+				"seta j_side 0.004\n"
+				"seta j_pitch 0.0055\n"
+				"seta j_yaw -0.0075\n"
+				"bind PAD0_LEFTSTICK_UP \"+forward\"\n"
+				"bind PAD0_LEFTSTICK_DOWN \"+back\"\n"
+				"bind PAD0_LEFTSTICK_LEFT \"+moveleft\"\n"
+				"bind PAD0_LEFTSTICK_RIGHT \"+moveright\"\n"
+				"bind PAD0_RIGHTSTICK_UP \"+lookup\"\n"
+				"bind PAD0_RIGHTSTICK_DOWN \"+lookdown\"\n"
+				"bind PAD0_RIGHTSTICK_LEFT \"+left\"\n"
+				"bind PAD0_RIGHTSTICK_RIGHT \"+right\"\n"
+				"bind PAD0_RIGHTTRIGGER \"+attack\"\n"
+				"bind PAD0_LEFTTRIGGER \"+altattack\"\n"
+				"bind PAD0_RIGHTSHOULDER \"weapnext\"\n"
+				"bind PAD0_LEFTSHOULDER \"weapprev\"\n"
+				"bind PAD0_A \"+moveup\"\n"
+				"bind PAD0_B \"+movedown\"\n"
+				"bind PAD0_X \"+use\"\n"
+				"bind PAD0_Y \"weapnext\"\n"
+				"bind PAD0_RIGHTSTICK_CLICK \"+zoom\"\n"
+				"bind PAD0_DPAD_UP \"+button2\"\n"
+				"bind PAD0_DPAD_DOWN \"+button3\"\n"
+				"bind PAD0_DPAD_LEFT \"weapprev\"\n"
+				"bind PAD0_DPAD_RIGHT \"weapnext\"\n"
+				"bind PAD0_START \"togglemenu\"\n"
+				"bind PAD0_BACK \"+info\"\n"
+			);
+			Cbuf_Execute();
+			Cvar_Get( "in_desktopDefaults", "0", CVAR_ARCHIVE );
+			Cvar_Set( "in_desktopDefaults", XSTRING( DESKTOP_DEFAULTS_VERSION ) );
+		}
+#endif
 	}
 }
 
@@ -2486,7 +2593,7 @@ void Com_ReadCDKey( const char *filename ) {
 
 	FS_SV_FOpenFileRead( fbuffer, &f );
 	if ( !f ) {
-		Q_strncpyz( cl_cdkey, "                ", 17 );
+		Com_Memset( cl_cdkey, '\0', 17 );
 		return;
 	}
 
@@ -2551,7 +2658,7 @@ void Com_ReadCDKey( const char *filename ) {
 	if (CL_CDKeyValidate(buffer, NULL)) {
 		Q_strncpyz( cl_cdkey, buffer, 17 );
 	} else {
-		Q_strncpyz( cl_cdkey, "                ", 17 );
+		Com_Memset( cl_cdkey, '\0', 17 );
 	}
 #endif
 }
@@ -2570,7 +2677,7 @@ void Com_AppendCDKey( const char *filename ) {
 
 	FS_SV_FOpenFileRead( fbuffer, &f );
 	if (!f) {
-		Q_strncpyz( &cl_cdkey[16], "                ", 17 );
+		Com_Memset( &cl_cdkey[16], '\0', 17 );
 		return;
 	}
 
@@ -2582,7 +2689,7 @@ void Com_AppendCDKey( const char *filename ) {
 	if (CL_CDKeyValidate(buffer, NULL)) {
 		strcat( &cl_cdkey[16], buffer );
 	} else {
-		Q_strncpyz( &cl_cdkey[16], "                ", 17 );
+		Com_Memset( &cl_cdkey[16], '\0', 17 );
 	}
 }
 
@@ -2827,11 +2934,32 @@ void Com_Init( char *commandLine ) {
 	// of the config file
 	cvar_modifiedFlags &= ~CVAR_ARCHIVE;
 
+#ifdef __ANDROID__
+	// Com_ExecuteCfg above may have just applied android_defaults.cfg (first
+	// boot or version bump). The flag clear above would silently drop the
+	// in_androidDefaults stamp — and every value the defaults set — from this
+	// session's hmconfig.cfg write, making the defaults re-apply (and clobber
+	// user settings) every boot. Re-mark so the stamp persists.
+	if ( Cvar_VariableIntegerValue( "in_androidDefaults" ) )
+		cvar_modifiedFlags |= CVAR_ARCHIVE;
+#elif defined( ELITEFORCE ) && defined( __linux__ )
+	// Same persistence fix for the one-time desktop input defaults.
+	if ( Cvar_VariableIntegerValue( "in_desktopDefaults" ) )
+		cvar_modifiedFlags |= CVAR_ARCHIVE;
+#endif
+
 	//
 	// init commands and vars
 	//
 	com_altivec = Cvar_Get ("com_altivec", "1", CVAR_ARCHIVE);
+#ifdef __EMSCRIPTEN__
+	// Under Emscripten the browser handles throttling the frame rate.
+	// Manual framerate throttling interacts poorly with Emscripten's
+	// browser-driven event loop. So default throttling to off.
+	com_maxfps = Cvar_Get ("com_maxfps", "0", CVAR_ARCHIVE);
+#else
 	com_maxfps = Cvar_Get ("com_maxfps", "85", CVAR_ARCHIVE);
+#endif
 	com_blood = Cvar_Get ("com_blood", "1", CVAR_ARCHIVE);
 
 	com_logfile = Cvar_Get ("logfile", "0", CVAR_TEMP );

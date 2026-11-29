@@ -23,7 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "../qcommon/q_shared.h"
 #include "../qcommon/qcommon.h"
 
-#define DEFAULT_BASEDIR "ux0:data/voyager"
+#define DEFAULT_BASEDIR "ux0:data/voyagersp"
 
 // Require a minimum version of SDL
 #define MINSDL_MAJOR 2

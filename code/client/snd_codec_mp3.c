@@ -163,6 +163,7 @@ int S_MP3_Scanfile(snd_stream_t *stream)
 				if(!MAD_RECOVERABLE (madstream.error))
 				{
 					// unrecoverable error... we must bail out.
+					Com_Printf("MP3 scan: libmad error 0x%04x\n", madstream.error);
 					return retval;
 				}
 
@@ -175,6 +176,7 @@ int S_MP3_Scanfile(snd_stream_t *stream)
 			if(madheader.layer != MAD_LAYER_III)
 			{
 				// we don't support non-mp3s
+				Com_Printf("MP3 scan: layer %d, not layer III\n", madheader.layer);
 				return -1;
 			}
 
@@ -196,7 +198,11 @@ int S_MP3_Scanfile(snd_stream_t *stream)
 
 				if(stream->info.rate != madheader.samplerate ||
 				   stream->info.channels != MAD_NCHANNELS(&madheader))
+				{
+					Com_Printf("MP3 scan: format changed mid-stream (%d/%d -> %u/%d)\n", stream->info.rate,
+						stream->info.channels, madheader.samplerate, MAD_NCHANNELS(&madheader));
 					return -1;
+				}
 			}
 
 			// Update the counters
@@ -542,12 +548,18 @@ snd_stream_t *S_MP3_CodecOpenStream(const char *filename)
 	// Open the stream
 	stream = S_CodecUtilOpen(filename, &mp3_codec);
 	if(!stream || stream->length <= 0)
+	{
+		// a missing file is normal (the game probes optional NPC sounds); only report empty files
+		if(stream)
+			Com_Printf("MP3 %s: empty file\n", filename);
 		return NULL;
+	}
 
 	// We have to scan through the MP3 to determine the important mp3 info.
 	if(S_MP3_Scanfile(stream) < 0)
 	{
 		// scanning didn't work out...
+		Com_Printf("MP3 %s: scan failed (len %d)\n", filename, stream->length);
 		S_CodecUtilClose(&stream);
 		return NULL;
 	}

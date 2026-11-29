@@ -158,7 +158,21 @@ Sys_Exit
 Single exit point (regular exit or in case of error)
 =================
 */
+// Append a line to the SP log (ux0:data/voyagersp/efsp.log) - exit paths are otherwise silent.
+static void Sys_LogExit(const char *fmt, ...) {
+    va_list ap;
+    FILE *f = fopen("ux0:data/voyagersp/efsp.log", "a");
+    if (!f) return;
+    va_start(ap, fmt);
+    fprintf(f, "[efsp E/exit] ");
+    vfprintf(f, fmt, ap);
+    fputc('\n', f);
+    va_end(ap);
+    fclose(f);
+}
+
 static __attribute__ ((noreturn)) void Sys_Exit(int exitCode) {
+    Sys_LogExit("Sys_Exit(%d) lr=%p", exitCode, __builtin_return_address(0));
     CON_Shutdown();
 
     NET_Shutdown();
@@ -219,6 +233,7 @@ void Sys_Error(const char *error, ...) {
     Q_vsnprintf(string, sizeof(string), error, argptr);
     va_end (argptr);
 
+    Sys_LogExit("Sys_Error: %s", string);
     Sys_ErrorDialog(string);
 
     Sys_Exit(3);
@@ -340,7 +355,7 @@ Used to load a development dll instead of a virtual machine
 =================
 */
 void *Sys_LoadGameDll(const char *name,
-	intptr_t (QDECL **entryPoint)(int, ...),
+	vmMainProc *entryPoint,
 	intptr_t (*systemcalls)(intptr_t, ...))
 {
 	void *libHandle;
@@ -412,6 +427,7 @@ Sys_SigHandler
 void Sys_SigHandler(int signal) {
     static qboolean signalcaught = qfalse;
 
+    Sys_LogExit("signal %d lr=%p", signal, __builtin_return_address(0));
     if (signalcaught) {
         fprintf(stderr, "DOUBLE SIGNAL FAULT: Received signal %d, exiting...\n",
                 signal);

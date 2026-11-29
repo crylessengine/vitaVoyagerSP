@@ -118,7 +118,19 @@ void GLimp_Init( qboolean coreContext)
 	glConfig.isFullscreen = qtrue;
 	
 	if (!inited){
-		vglInitExtended(0, glConfig.vidWidth, glConfig.vidHeight, 0x1800000, SCE_GXM_MULTISAMPLE_4X);
+		// Replace vitaGL's boot splashscreen with an empty one that ends immediately: the default
+		// one keeps drawing over the first seconds of the game and hid the intro Bink video.
+		{
+			extern GLboolean GLimp_SplashNone(const vglSplashDetails *details);
+			vglSetupCustomSplashscreen(GLimp_SplashNone, GLimp_SplashNone, GLimp_SplashNone, GL_TRUE);
+		}
+		// vita_msaa 4/2/0: multisampling level (GPU cost). Applied at startup only.
+		{
+			cvar_t *msaa = Cvar_Get("vita_msaa", "4", CVAR_ARCHIVE | CVAR_LATCH);
+			SceGxmMultisampleMode mode = msaa->integer >= 4 ? SCE_GXM_MULTISAMPLE_4X :
+				msaa->integer >= 2 ? SCE_GXM_MULTISAMPLE_2X : SCE_GXM_MULTISAMPLE_NONE;
+			vglInitExtended(0, glConfig.vidWidth, glConfig.vidHeight, 0x1800000, mode);
+		}
 		inited = 1;
 		cur_width = glConfig.vidWidth;
 	}else if (glConfig.vidWidth != cur_width){ // Changed resolution in game, restarting the game
@@ -217,7 +229,14 @@ void GLimp_EndFrame( void )
 		}
 		break;
 	default:
-		vglSwapBuffers(GL_FALSE);
+		{
+			// perf overlay: time the frame spends blocked on the GPU/display (psp2_perf.c)
+			extern uint64_t psp2_swapWaitUs;
+			uint64_t t0 = sceKernelGetProcessTimeWide();
+			vglSwapBuffers(GL_FALSE);
+			psp2_swapWaitUs += sceKernelGetProcessTimeWide() - t0;
+			{ extern void PERF_FrameLimit( void ); PERF_FrameLimit(); }   // vita_fpslock
+		}
 		break;
 	}
 	vglIndexPointerMapped(indices);
@@ -235,9 +254,18 @@ SMP acceleration
 SceUID renderCommandsEvent, renderCompletedEvent, renderActiveEvent;
 void ( *glimpRenderThread )( void );
 
+/*
+The render thread is created once and kept for the whole session. RB_RenderThread returns
+when the renderer shuts down (woken with NULL data), e.g. on every vid_restart / save load;
+the wrapper then simply calls it again, so it goes back to waiting for the next renderer's
+commands. Recreating the thread on each restart failed on hardware after a while (the
+2 MB stack could no longer be allocated), silently leaving r_smp off: everything then ran
+on the main thread (perf.log: rend -1, main ~95%, 18-22 fps on borg1/voy4).
+*/
 static int GLimp_RenderThreadWrapper(unsigned int args, void* arg) {
-	glimpRenderThread();
-	return sceKernelExitDeleteThread(0);
+	while ( 1 )
+		glimpRenderThread();
+	return 0;
 }
 
 
@@ -248,17 +276,23 @@ GLimp_SpawnRenderThread
 */
 SceUID renderThreadHandle;
 qboolean GLimp_SpawnRenderThread( void ( *function )( void ) ) {
-	
-	
+	int ret;
+
+	glimpRenderThread = function;
+	if ( renderThreadHandle > 0 )
+		return qtrue;   // already running, waiting in GLimp_RendererSleep
+
 	renderCommandsEvent = sceKernelCreateSema("renderCommandsEvent", 0, 0, 1, NULL);
 	renderCompletedEvent = sceKernelCreateSema("renderCompletedEvent", 0, 0, 1, NULL);
 	renderActiveEvent = sceKernelCreateSema("renderActiveEvent", 0, 0, 1, NULL);
-	
-	glimpRenderThread = function;
-	
+
 	renderThreadHandle = sceKernelCreateThread("Renderer Thread", &GLimp_RenderThreadWrapper, 0x10000100, 0x200000, 0, 0, NULL);
-	
-	if (sceKernelStartThread(renderThreadHandle, 0, NULL)) {
+	ret = renderThreadHandle < 0 ? renderThreadHandle : sceKernelStartThread(renderThreadHandle, 0, NULL);
+	if ( ret < 0 ) {
+		FILE *f = fopen( "ux0:data/voyagersp/efsp.log", "a" );
+		if ( f ) { fprintf( f, "[efsp E/smp] render thread start failed: 0x%08X\n", ret ); fclose( f ); }
+		if ( renderThreadHandle > 0 ) sceKernelDeleteThread( renderThreadHandle );
+		renderThreadHandle = 0;
 		return qfalse;
 	}
 
@@ -266,15 +300,18 @@ qboolean GLimp_SpawnRenderThread( void ( *function )( void ) ) {
 }
 
 static volatile void *smpData = NULL;
+// 1 while the render thread is executing a batch handed over by GLimp_WakeRenderer
+static volatile int smpRenderBusy = 0;
 
 void *GLimp_RendererSleep( void ) {
 	//printf("entering RendererSleep\n");
 	void  *data;
-	
+
 	int dummy;
 
 	// after this, the front end can exit GLimp_FrontEndSleep
-	//sceKernelSignalSema(renderCompletedEvent, 1);
+	smpRenderBusy = 0;
+	__sync_synchronize();
 	sceKernelWaitSema(renderCommandsEvent, 1, NULL);
 	
 	data = smpData;
@@ -285,17 +322,35 @@ void *GLimp_RendererSleep( void ) {
 }
 
 
+// Block until the render thread has finished the last batch. R_IssuePendingRenderCommands
+// relies on this ("issue and wait") before the front end touches GL itself (cinematic uploads,
+// shader/image registration); the old empty version let both threads drive vitaGL at once.
 void GLimp_FrontEndSleep( void ) {
-	//printf("entering FrontEndSleep\n");
-	//sceKernelWaitSema(renderCompletedEvent, 1, NULL);
+	while ( smpRenderBusy )
+		sceKernelDelayThread( 100 );
+	__sync_synchronize();
 }
 
 
 void GLimp_WakeRenderer( void *data ) {
 	//printf("entering WakeRenderer\n");
+	if ( data )
+		smpRenderBusy = 1;
 	smpData = data;
 
 	sceKernelSignalSema(renderCommandsEvent, 1);
 	sceKernelWaitSema(renderActiveEvent, 1, NULL);
+}
+
+// Empty vitaGL splashscreen callback (see GLimp_Init): draw nothing and report "finished"
+// (returning GL_FALSE keeps the splash, and its commit-hash overlay, on screen forever).
+GLboolean GLimp_SplashNone(const vglSplashDetails *details) {
+	(void)details;
+	return GL_TRUE;
+}
+
+// Exported through refimport_t by the newer engine; vitaGL renderergl1 never calls it
+// (its render thread exits when woken with NULL data during R_SyncRenderThread/shutdown).
+void GLimp_ShutdownRenderThread( void ) {
 }
 

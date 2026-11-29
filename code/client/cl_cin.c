@@ -33,6 +33,8 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "client.h"
 #include "snd_local.h"
+#include "../../sp/bink_ff.h"   // EF1 SP: Bink (.bik) movie support via FFmpeg
+#include "../../sp/sp_ui.h"     // EF1 SP native UI (libefui.so) drive hooks
 
 #define MAXSIZE				8
 #define MINSIZE				4
@@ -125,6 +127,20 @@ typedef struct {
 	int					playonwalls;
 	byte*				buf;
 	long				drawX, drawY;
+	int					module;
+	qboolean			isBink;			// EF1 SP: this handle is a Bink (.bik) movie
+	// EF1 SP 1:1: retail in-game-cinematic flag, latched from the CIN_PlayCinematic
+	// in-game parameter. When set, this .bik is an in-level
+	// OVERLAY: clc.state stays CA_ACTIVE, cl_paused=1, the sim freezes, the video draws over
+	// the paused world, and skip/EOF unpause+resume the mission (NEVER disconnect / nextmap).
+	qboolean			inGameCinematic;
+	// EF1 SP 1:1 video fade. The retail engine latches cl_VidFadeUp/Down at play time and
+	// ramps the DrawStretchRaw alpha 0->1 / 1->0 over 1000ms. The retail re.DrawStretchRaw
+	// took an alpha; the port's does not, so the fade is reproduced as a black overlay in
+	// CIN_DrawCinematic.
+	qboolean			vidFadeUp;		// cl_VidFadeUp latched at play
+	qboolean			vidFadeDown;	// cl_VidFadeDown latched at play
+	int					fadeDownStart;	// CL_ScaledMilliseconds() when the last frame was reached
 } cin_cache;
 
 static cinematics_t		cin;
@@ -1307,6 +1323,25 @@ e_status CIN_StopCinematic(int handle) {
 	if (handle < 0 || handle>= MAX_VIDEO_HANDLES || cinTable[handle].status == FMV_EOF) return FMV_EOF;
 	currentHandle = handle;
 
+	if ( cinTable[handle].isBink ) {
+		// EF1 SP 1:1 retail SCR_StopCinematic: close the movie, then restore game state by
+		// kind. A fullscreen cinematic (alterGameState, CA_CINEMATIC) drops to CA_DISCONNECTED;
+		// the in-game overlay clears cl_paused so the paused mission resumes and stays
+		// CA_ACTIVE. Neither chains nextmap here — that lives in the EOF path (CIN_RunCinematic).
+		Bink_Stop( handle );
+		cinTable[handle].isBink = qfalse;
+		cinTable[handle].buf = NULL;
+		cinTable[handle].status = FMV_EOF;
+		if ( cinTable[handle].alterGameState && clc.state == CA_CINEMATIC ) {
+			clc.state = CA_DISCONNECTED;
+		}
+		if ( cinTable[handle].inGameCinematic ) {
+			Cvar_Set( "cl_paused", "0" );
+			cinTable[handle].inGameCinematic = qfalse;
+		}
+		return FMV_EOF;
+	}
+
 	Com_DPrintf("trFMV::stop(), closing %s\n", cinTable[currentHandle].fileName);
 
 	if (!cinTable[currentHandle].buf) {
@@ -1339,6 +1374,61 @@ e_status CIN_RunCinematic (int handle)
 	int     thisTime = 0;
 
 	if (handle < 0 || handle>= MAX_VIDEO_HANDLES || cinTable[handle].status == FMV_EOF) return FMV_EOF;
+
+	if ( cinTable[handle].isBink ) {
+		byte *out = NULL;
+		int now = CL_ScaledMilliseconds();
+		int playing = Bink_Update( handle, cinTable[handle].startTime, now, cinTable[handle].silent, &out );
+		if ( out ) { cinTable[handle].buf = out; cinTable[handle].dirty = qtrue; }
+		if ( !playing ) {
+			if ( cinTable[handle].looping ) {
+				Bink_Restart( handle );
+				cinTable[handle].startTime = now;
+				cinTable[handle].status = FMV_PLAY;
+			} else if ( cinTable[handle].inGameCinematic ) {
+				// EF1 SP 1:1: in the retail engine an in-game overlay that reaches its last
+				// frame is stopped via SCR_StopCinematic(0), which clears cl_paused and
+				// resumes the (paused) mission. It NEVER chains nextmap or disconnects; clc.state
+				// stays CA_ACTIVE. If a fade-down is active (cl_VidFadeDown), hold the last frame
+				// until the 1s fade completes first, then stop.
+				if ( cinTable[handle].vidFadeDown ) {
+					if ( !cinTable[handle].fadeDownStart ) cinTable[handle].fadeDownStart = now;
+					if ( now - cinTable[handle].fadeDownStart < 1000 ) {
+						cinTable[handle].status = FMV_IDLE;	// still fading the held last frame
+						return FMV_IDLE;
+					}
+				}
+				SCR_StopCinematic();	// Bink stop: clears flag, cl_paused 0, CL_handle=-1, stays CA_ACTIVE
+				return FMV_EOF;
+			} else if ( cinTable[handle].holdAtEnd ) {
+				// hold last frame (inGameCinematic CIN_hold): the script resumes the map.
+				// EF1 SP 1:1: the retail engine starts the 1s fade-down the moment the
+				// final frame is reached; latch the time here.
+				if ( cinTable[handle].vidFadeDown && !cinTable[handle].fadeDownStart ) {
+					cinTable[handle].fadeDownStart = now;
+				}
+				cinTable[handle].status = FMV_IDLE;
+			} else {
+				// EF1 SP 1:1 with RoQShutdown(): a fullscreen (alterGameState) .bik that
+				// ends naturally must drop CA_CINEMATIC and chain nextmap, else the screen
+				// freezes in CA_CINEMATIC forever.
+				cinTable[handle].status = FMV_EOF;
+				if ( cinTable[handle].alterGameState ) {
+					const char *s;
+					clc.state = CA_DISCONNECTED;
+					s = Cvar_VariableString( "nextmap" );
+					if ( s[0] ) {
+						Cbuf_ExecuteText( EXEC_APPEND, va( "%s\n", s ) );
+						Cvar_Set( "nextmap", "" );
+					}
+					CL_handle = -1;
+				}
+				cinTable[handle].fileName[0] = 0;
+				return FMV_EOF;
+			}
+		}
+		return cinTable[handle].status;
+	}
 
 	if (cin.currentHandle != handle) {
 		currentHandle = handle;
@@ -1404,7 +1494,7 @@ e_status CIN_RunCinematic (int handle)
 CIN_PlayCinematic
 ==================
 */
-int CIN_PlayCinematic( const char *arg, int x, int y, int w, int h, int systemBits ) {
+int CIN_PlayCinematic( const char *arg, int x, int y, int w, int h, int systemBits, int module ) {
 	unsigned short RoQID;
 	char	name[MAX_OSPATH];
 	int		i;
@@ -1415,7 +1505,21 @@ int CIN_PlayCinematic( const char *arg, int x, int y, int w, int h, int systemBi
 		Com_sprintf (name, sizeof(name), "%s", arg);
 	}
 
-	if (!(systemBits & CIN_system)) {
+	// EF1 SP 1:1: the retail engine resolves cinematics as
+	// "video/%s.bik" from a BARE name — every trigger ('cinematic eflogo' at boot, the
+	// New-Game intro, st_NN mission cutscenes) passes no extension. Append .bik so those
+	// hit the Bink path; explicit .bik/.roq names are left untouched.
+	{
+		const char *dot   = strrchr( name, '.' );
+		const char *slash = strrchr( name, '/' );
+		if ( !dot || ( slash && dot < slash ) ) {
+			Q_strcat( name, sizeof(name), ".bik" );
+		}
+	}
+
+	// EF1 SP: both the fullscreen (CIN_system) and in-game-overlay (CIN_inGame) story FMVs
+	// always play fresh; only cgame TV-wall videos reuse an existing handle by name.
+	if (!(systemBits & (CIN_system | CIN_inGame))) {
 		for ( i = 0 ; i < MAX_VIDEO_HANDLES ; i++ ) {
 			if (!strcmp(cinTable[i].fileName, name) ) {
 				return i;
@@ -1441,24 +1545,77 @@ int CIN_PlayCinematic( const char *arg, int x, int y, int w, int h, int systemBi
 		return -1;
 	}
 
-	CIN_SetExtents(currentHandle, x, y, w, h);
+	CIN_SetExtents(currentHandle, x, y, w, h, module);
 	CIN_SetLooping(currentHandle, (systemBits & CIN_loop)!=0);
 
 	cinTable[currentHandle].CIN_HEIGHT = DEFAULT_CIN_HEIGHT;
 	cinTable[currentHandle].CIN_WIDTH  =  DEFAULT_CIN_WIDTH;
+	// EF1 SP: clear stale fade state from a previously-recycled handle (the Bink path
+	// re-latches cl_VidFadeUp/Down below; the RoQ path leaves the fade disabled).
+	cinTable[currentHandle].vidFadeUp = cinTable[currentHandle].vidFadeDown = qfalse;
+	cinTable[currentHandle].fadeDownStart = 0;
+	cinTable[currentHandle].inGameCinematic = qfalse;
 	cinTable[currentHandle].holdAtEnd = (systemBits & CIN_hold) != 0;
 	cinTable[currentHandle].alterGameState = (systemBits & CIN_system) != 0;
+	// EF1 SP 1:1: retail in-game-overlay flag.
+	cinTable[currentHandle].inGameCinematic = (systemBits & CIN_inGame) != 0;
 	cinTable[currentHandle].playonwalls = 1;
 	cinTable[currentHandle].silent = (systemBits & CIN_silent) != 0;
 	cinTable[currentHandle].shader = (systemBits & CIN_shader) != 0;
 
 	if (cinTable[currentHandle].alterGameState) {
 		// close the menu
-		if ( uivm ) {
+		if ( SPUI_IsActive() ) {
+			SPUI_SetActiveMenu( NULL );
+		} else if ( uivm ) {
 			VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_NONE );
+#ifdef USE_FLEXIBLE_DISPLAY
+			cls.syncUICursor = qtrue;
+#endif
 		}
+	} else if (cinTable[currentHandle].inGameCinematic) {
+		// EF1 SP 1:1: the retail engine pauses the sim for the in-game overlay
+		// (Cvar_Set("cl_paused","1")). The SP bridge freezes the sim while cl_paused is set
+		// and re-draws the frozen world; the video then overlays on top (SCR_DrawScreenField,
+		// CA_ACTIVE case). playonwalls stays 1 so this draws full-screen via SCR_DrawCinematic
+		// (it is NOT a cgame TV-wall video). Unpaused on EOF/skip by CIN_StopCinematic.
+		Cvar_Set( "cl_paused", "1" );
 	} else {
 		cinTable[currentHandle].playonwalls = cl_inGameVideo->integer;
+	}
+
+	// EF1 SP: Bink (.bik) movies are decoded by FFmpeg, not the RoQ path.
+	if ( Bink_IsBinkFile( cinTable[currentHandle].fileName ) ) {
+		int bw = 0, bh = 0;
+		FS_FCloseFile( cinTable[currentHandle].iFile );   // bink opens its own FS handle
+		cinTable[currentHandle].iFile = 0;
+		if ( !Bink_Open( currentHandle, cinTable[currentHandle].fileName, &bw, &bh ) ) {
+			Com_Printf( "CIN_PlayCinematic: Bink_Open failed for %s\n", cinTable[currentHandle].fileName );
+			cinTable[currentHandle].fileName[0] = 0;
+			return -1;
+		}
+		cinTable[currentHandle].isBink     = qtrue;
+		cinTable[currentHandle].CIN_WIDTH  = cinTable[currentHandle].drawX = bw;
+		cinTable[currentHandle].CIN_HEIGHT = cinTable[currentHandle].drawY = bh;
+		cinTable[currentHandle].buf        = NULL;        // filled on first decoded frame
+		cinTable[currentHandle].dirty      = qfalse;
+		cinTable[currentHandle].startTime  = cinTable[currentHandle].lastTime = CL_ScaledMilliseconds();
+		cinTable[currentHandle].status     = FMV_PLAY;
+		// EF1 SP 1:1: latch the video-fade cvars at play time exactly like the retail
+		// engine. The ICARUS SET_VIDEO_FADE_IN/OUT ops (efgame Q3_Interface.cpp) cvar_set
+		// these right before triggering the FMV.
+		cinTable[currentHandle].vidFadeUp     = Cvar_VariableValue( "cl_VidFadeUp" )   != 0.0f;
+		cinTable[currentHandle].vidFadeDown   = Cvar_VariableValue( "cl_VidFadeDown" ) != 0.0f;
+		cinTable[currentHandle].fadeDownStart = 0;
+		if ( cinTable[currentHandle].alterGameState ) {
+			clc.state = CA_CINEMATIC;
+		}
+		Con_Close();
+		if ( !cinTable[currentHandle].silent ) {
+			s_rawend[0] = s_soundtime;
+		}
+		Com_DPrintf( "trFMV::play(), playing Bink %s\n", arg );
+		return currentHandle;
 	}
 
 	initRoQ();
@@ -1492,12 +1649,13 @@ int CIN_PlayCinematic( const char *arg, int x, int y, int w, int h, int systemBi
 	return -1;
 }
 
-void CIN_SetExtents (int handle, int x, int y, int w, int h) {
+void CIN_SetExtents (int handle, int x, int y, int w, int h, int module) {
 	if (handle < 0 || handle>= MAX_VIDEO_HANDLES || cinTable[handle].status == FMV_EOF) return;
 	cinTable[handle].xpos = x;
 	cinTable[handle].ypos = y;
 	cinTable[handle].width = w;
 	cinTable[handle].height = h;
+	cinTable[handle].module = module;
 	cinTable[handle].dirty = qtrue;
 }
 
@@ -1568,6 +1726,59 @@ void CIN_ResampleCinematic(int handle, int *buf2) {
 
 /*
 ==================
+CIN_DrawFadeOverlay
+
+EF1 SP 1:1 video fade. The retail engine scaled the DrawStretchRaw vertex alpha 0->1
+(fade-up, cl_VidFadeUp) over the first 1000ms and 1->0 (fade-down, cl_VidFadeDown) over
+the last 1000ms, using a 0.001/ms ramp and clamping to 1.0. The port renderer's
+re.DrawStretchRaw has no alpha parameter, so the identical visual is produced by laying a
+black quad of alpha (1-fade) over the cinematic rect (640x480 virtual space, same coords
+as the video).
+==================
+*/
+static void CIN_DrawFadeOverlay( int handle ) {
+	float	fade = 1.0f;	// 1 = fully visible, 0 = black
+	int		now, elapsed;
+	float	black[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+
+	if ( !cinTable[handle].vidFadeUp && !cinTable[handle].vidFadeDown ) {
+		return;
+	}
+
+	now = CL_ScaledMilliseconds();
+
+	if ( cinTable[handle].vidFadeDown && cinTable[handle].fadeDownStart ) {
+		// fading out over the held last frame
+		elapsed = now - cinTable[handle].fadeDownStart;
+		if ( elapsed >= 1000 ) {
+			fade = 0.0f;
+		} else if ( elapsed > 0 ) {
+			fade = 1.0f - (float)elapsed * 0.001f;
+		}
+	} else if ( cinTable[handle].vidFadeUp ) {
+		// fading in from the start
+		elapsed = now - cinTable[handle].startTime;
+		if ( elapsed >= 1000 ) {
+			return;		// fully faded in, no overlay needed
+		} else if ( elapsed > 0 ) {
+			fade = (float)elapsed * 0.001f;
+		} else {
+			fade = 0.0f;
+		}
+	} else {
+		return;
+	}
+
+	black[3] = 1.0f - fade;
+	if ( black[3] <= 0.0f ) {
+		return;
+	}
+	SCR_FillRect( (float)cinTable[handle].xpos, (float)cinTable[handle].ypos,
+				  (float)cinTable[handle].width, (float)cinTable[handle].height, black );
+}
+
+/*
+==================
 CIN_DrawCinematic
 ==================
 */
@@ -1586,7 +1797,32 @@ void CIN_DrawCinematic (int handle) {
 	w = cinTable[handle].width;
 	h = cinTable[handle].height;
 	buf = cinTable[handle].buf;
-	SCR_AdjustFrom640( &x, &y, &w, &h );
+
+#ifdef USE_FLEXIBLE_DISPLAY
+	if ( cl_flexibleDisplay->integer ) {
+		switch ( cinTable[handle].module ) {
+			case CIN_UI:
+				CL_AdjustFromUI( &x, &y, &w, &h );
+				break;
+			case CIN_CGAME:
+				CL_AdjustFromCGame( &x, &y, &w, &h );
+				break;
+			case CIN_CLIENT:
+			default:
+				if ( cl_viewmode->integer <= 3 ) {
+					SCR_SetScreenPlacement( SCR_VERT_CENTER | SCR_HOR_CENTER );
+				} else {
+					SCR_SetScreenPlacement( SCR_VERT_STRETCH | SCR_HOR_STRETCH );
+				}
+				SCR_AdjustFrom640( &x, &y, &w, &h );
+				break;
+		}
+	} else
+#endif
+	{
+		SCR_SetScreenPlacement( SCR_VERT_STRETCH | SCR_HOR_STRETCH );
+		SCR_AdjustFrom640( &x, &y, &w, &h );
+	}
 
 	if (cinTable[handle].dirty && (cinTable[handle].CIN_WIDTH != cinTable[handle].drawX || cinTable[handle].CIN_HEIGHT != cinTable[handle].drawY)) {
 		int *buf2;
@@ -1598,11 +1834,42 @@ void CIN_DrawCinematic (int handle) {
 		re.DrawStretchRaw( x, y, w, h, 256, 256, (byte *)buf2, handle, qtrue);
 		cinTable[handle].dirty = qfalse;
 		Hunk_FreeTempMemory(buf2);
+		CIN_DrawFadeOverlay( handle );
 		return;
 	}
 
 	re.DrawStretchRaw( x, y, w, h, cinTable[handle].drawX, cinTable[handle].drawY, buf, handle, cinTable[handle].dirty);
 	cinTable[handle].dirty = qfalse;
+	CIN_DrawFadeOverlay( handle );
+}
+
+// EF1 SP 1:1: the retail "inGameCinematic" path (CIN_PlayCinematic(name, 1)) plays the .bik
+// as an IN-LEVEL OVERLAY, NOT the fullscreen CA_CINEMATIC path. The ICARUS SET_VIDEO_PLAY op
+// (efgame Q3_Interface.cpp) is FIRE-AND-FORGET — it sends this command and the script
+// continues — so the engine pauses the sim (cl_paused=1), overlays the video on the frozen
+// world, and unpauses+resumes the mission on EOF/skip.
+// (The old port routed this through "cinematic %s 1" = the fullscreen CA_CINEMATIC path, which
+// froze SP_DrawFrame -> sim/script stopped -> HANG, and a tap hit the CA_CINEMATIC skip path
+// -> CL_Disconnect_f -> main menu. CIN_inGame selects the retail overlay path instead.)
+void CL_PlayInGameCinematic_f(void) {
+	if ( Cmd_Argc() < 2 ) {
+		Com_Printf( "inGameCinematic <videoname>\n" );
+		return;
+	}
+
+	// a story FMV always plays fresh; close any cinematic still up first
+	if ( CL_handle >= 0 ) {
+		SCR_StopCinematic();
+	}
+
+	S_StopAllSounds();
+
+	CL_handle = CIN_PlayCinematic( Cmd_Argv( 1 ), 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, CIN_inGame, CIN_CLIENT );
+	if ( CL_handle >= 0 ) {
+		do {
+			SCR_RunCinematic();
+		} while ( cinTable[currentHandle].buf == NULL && cinTable[currentHandle].status == FMV_PLAY );	// wait for first frame
+	}
 }
 
 void CL_PlayCinematic_f(void) {
@@ -1626,7 +1893,7 @@ void CL_PlayCinematic_f(void) {
 
 	S_StopAllSounds ();
 
-	CL_handle = CIN_PlayCinematic( arg, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, bits );
+	CL_handle = CIN_PlayCinematic( arg, 0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, bits, CIN_CLIENT );
 	if (CL_handle >= 0) {
 		do {
 			SCR_RunCinematic();
@@ -1654,6 +1921,33 @@ void SCR_StopCinematic(void) {
 		S_StopAllSounds ();
 		CL_handle = -1;
 	}
+}
+
+// EF1 SP 1:1: retail "is in-game cinematic" query.
+// True while an inGameCinematic overlay is on screen: SCR_DrawScreenField overlays the FMV in
+// the CA_ACTIVE frame, the SP bridge keeps the sim frozen (cl_paused), and a tap/key skips it
+// (the 1.2s-guarded SCR_StopCinematic) instead of routing to the CA_CINEMATIC disconnect path.
+qboolean CL_InGameCinematicActive( void ) {
+	return ( CL_handle >= 0 && CL_handle < MAX_VIDEO_HANDLES
+	         && cinTable[CL_handle].inGameCinematic
+	         && cinTable[CL_handle].status != FMV_EOF );
+}
+
+// EF1 SP 1:1: retail in-cinematic skip key (the key handler calls SCR_StopCinematic).
+// A key/tap during an in-game overlay skips it, but only after the 1.2s guard (1200 ms since
+// play time) so an accidental tap at the very start cannot instantly cut the FMV.
+// Returns qtrue when the key belongs to the cinematic (caller consumes it) — including inside the
+// guard window, exactly like retail (which returns after the stop call regardless), so taps
+// during the FMV never leak through to gameplay. On a real skip the overlay is stopped, which
+// clears cl_paused and resumes the mission (CIN_StopCinematic) — it never disconnects.
+qboolean CL_SkipInGameCinematic( void ) {
+	if ( !CL_InGameCinematicActive() ) {
+		return qfalse;
+	}
+	if ( CL_ScaledMilliseconds() - cinTable[CL_handle].startTime >= 1200 ) {
+		SCR_StopCinematic();
+	}
+	return qtrue;
 }
 
 void CIN_UploadCinematic(int handle) {

@@ -264,9 +264,11 @@ static  cvar_t          *fs_apppath;
 #endif
 static	cvar_t		*fs_steampath;
 static	cvar_t		*fs_gogpath;
+static	cvar_t		*fs_microsoftstorepath;
 
 static	cvar_t		*fs_basepath;
 static	cvar_t		*fs_basegame;
+static	cvar_t		*fs_cdpath;
 static	cvar_t		*fs_gamedirvar;
 static	searchpath_t	*fs_searchpaths;
 static	int			fs_readCount;			// total bytes read
@@ -596,7 +598,7 @@ FS_Remove
 void FS_Remove( const char *osPath ) {
 	FS_CheckFilenameIsMutable( osPath, __func__ );
 
-	remove( osPath );
+	Sys_Remove( osPath );
 }
 
 /*
@@ -608,7 +610,7 @@ FS_HomeRemove
 void FS_HomeRemove( const char *homePath ) {
 	FS_CheckFilenameIsMutable( homePath, __func__ );
 
-	remove( FS_BuildOSPath( fs_homepath->string,
+	Sys_Remove( FS_BuildOSPath( fs_homepath->string,
 			fs_gamedir, homePath ) );
 }
 
@@ -787,6 +789,21 @@ long FS_SV_FOpenFileRead(const char *filename, fileHandle_t *fp)
 			if ( fs_debug->integer )
 			{
 				Com_Printf( "FS_SV_FOpenFileRead (fs_gogpath): %s\n", ospath );
+			}
+
+			fsh[f].handleFiles.file.o = Sys_FOpen( ospath, "rb" );
+			fsh[f].handleSync = qfalse;
+		}
+
+		if (!fsh[f].handleFiles.file.o && fs_cdpath->string[0])
+		{
+			// search cd path
+			ospath = FS_BuildOSPath( fs_cdpath->string, filename, "" );
+			ospath[strlen(ospath)-1] = '\0';
+
+			if ( fs_debug->integer )
+			{
+				Com_Printf( "FS_SV_FOpenFileRead (fs_cdpath): %s\n", ospath );
 			}
 
 			fsh[f].handleFiles.file.o = Sys_FOpen( ospath, "rb" );
@@ -1136,6 +1153,92 @@ Returns filesize and an open FILE pointer.
 */
 extern qboolean		com_fullyInitialized;
 
+#ifdef __PSP2__
+/*
+Loose-file index (PS Vita). Every asset lookup used to try the memory card first
+(textures/foo.tga, then .jpg, ...) before the pk3s; each failed sceIoOpen costs real time
+and a level touches thousands of assets. The loose files of a game directory are listed
+once, and asset-type lookups that are not in the list skip the card. Other files (configs,
+saves) still go to disk, so files created at runtime keep working.
+*/
+#include <psp2/io/dirent.h>
+#include <psp2/io/stat.h>
+
+#define LOOSE_HASH 4096
+typedef struct looseFile_s { struct looseFile_s *next; char name[1]; } looseFile_t;
+typedef struct { char root[MAX_OSPATH]; looseFile_t *hash[LOOSE_HASH]; } looseIndex_t;
+static looseIndex_t *looseIndex[8];
+static int numLooseIndex;
+
+static unsigned FS_LooseHash( const char *s ) {
+	unsigned h = 5381;
+	for ( ; *s; s++ ) h = h * 33 + (unsigned char)tolower( *s );
+	return h & ( LOOSE_HASH - 1 );
+}
+
+static void FS_LooseScan( looseIndex_t *idx, const char *ospath, const char *rel, int depth ) {
+	SceUID d;
+	SceIoDirent ent;
+	if ( depth > 8 || ( d = sceIoDopen( ospath ) ) < 0 )
+		return;
+	memset( &ent, 0, sizeof( ent ) );
+	while ( sceIoDread( d, &ent ) > 0 ) {
+		char sub[MAX_OSPATH], subrel[MAX_QPATH];
+		if ( ent.d_name[0] == '.' ) { memset( &ent, 0, sizeof( ent ) ); continue; }
+		Com_sprintf( sub, sizeof( sub ), "%s/%s", ospath, ent.d_name );
+		Com_sprintf( subrel, sizeof( subrel ), rel[0] ? "%s/%s" : "%s%s", rel, ent.d_name );
+		if ( SCE_S_ISDIR( ent.d_stat.st_mode ) ) {
+			FS_LooseScan( idx, sub, subrel, depth + 1 );
+		} else {
+			unsigned h = FS_LooseHash( subrel );
+			looseFile_t *lf = Z_Malloc( sizeof( looseFile_t ) + strlen( subrel ) );
+			strcpy( lf->name, subrel );
+			lf->next = idx->hash[h];
+			idx->hash[h] = lf;
+		}
+		memset( &ent, 0, sizeof( ent ) );
+	}
+	sceIoDclose( d );
+}
+
+static qboolean FS_IsAssetExt( const char *f ) {
+	static const char *ext[] = { ".tga", ".jpg", ".png", ".pcx", ".bmp", ".md3", ".mdr", ".iqm",
+		".wav", ".mp3", ".ogg", ".opus", ".bsp", ".aas", ".shader", ".skin", ".roq", ".bik",
+		".nav", ".ibi", ".efx", ".sab", ".anim", ".cfg_anim", ".dat", NULL };
+	const char *dot = strrchr( f, '.' );
+	int i;
+	if ( !dot ) return qfalse;
+	for ( i = 0; ext[i]; i++ )
+		if ( !Q_stricmp( dot, ext[i] ) ) return qtrue;
+	return qfalse;
+}
+
+// qfalse = definitely not a loose file in this directory (skip the card lookup)
+static qboolean FS_LooseMayExist( directory_t *dir, const char *filename ) {
+	char root[MAX_OSPATH];
+	looseIndex_t *idx = NULL;
+	looseFile_t *lf;
+	int i;
+
+	if ( !FS_IsAssetExt( filename ) )
+		return qtrue;
+	Com_sprintf( root, sizeof( root ), "%s/%s", dir->path, dir->gamedir );
+	for ( i = 0; i < numLooseIndex; i++ )
+		if ( !Q_stricmp( looseIndex[i]->root, root ) ) { idx = looseIndex[i]; break; }
+	if ( !idx ) {
+		if ( numLooseIndex >= 8 )
+			return qtrue;
+		idx = Z_Malloc( sizeof( *idx ) );
+		Q_strncpyz( idx->root, root, sizeof( idx->root ) );
+		FS_LooseScan( idx, root, "", 0 );
+		looseIndex[numLooseIndex++] = idx;
+	}
+	for ( lf = idx->hash[FS_LooseHash( filename )]; lf; lf = lf->next )
+		if ( !Q_stricmp( lf->name, filename ) ) return qtrue;
+	return qfalse;
+}
+#endif
+
 long FS_FOpenFileReadDir(const char *filename, searchpath_t *search, fileHandle_t *file, qboolean uniqueFILE, qboolean unpure)
 {
 	long			hash;
@@ -1215,6 +1318,10 @@ long FS_FOpenFileReadDir(const char *filename, searchpath_t *search, fileHandle_
 		else if(search->dir)
 		{
 			dir = search->dir;
+#ifdef __PSP2__
+			if ( !FS_LooseMayExist( dir, filename ) )
+				return 0;
+#endif
 
 			netpath = FS_BuildOSPath(dir->path, dir->gamedir, filename);
 			filep = Sys_FOpen(netpath, "rb");
@@ -1350,6 +1457,13 @@ long FS_FOpenFileReadDir(const char *filename, searchpath_t *search, fileHandle_
 		}
 
 		dir = search->dir;
+#ifdef __PSP2__
+		if ( !FS_LooseMayExist( dir, filename ) )
+		{
+			*file = 0;
+			return -1;
+		}
+#endif
 
 		netpath = FS_BuildOSPath(dir->path, dir->gamedir, filename);
 		filep = Sys_FOpen(netpath, "rb");
@@ -1954,7 +2068,21 @@ a null buffer will just return the file length without loading
 */
 long FS_ReadFile(const char *qpath, void **buffer)
 {
+#ifdef __PSP2__
+	extern uint64_t Vita_Now( void );
+	extern uint64_t vstat_fsUs, vstat_fsBytes;
+	extern int vstat_fsCount;
+	uint64_t t0 = Vita_Now();
+	long len = FS_ReadFileDir(qpath, NULL, qfalse, buffer);
+	if ( buffer && len > 0 ) {
+		vstat_fsUs += Vita_Now() - t0;
+		vstat_fsBytes += (uint64_t)len;
+		vstat_fsCount++;
+	}
+	return len;
+#else
 	return FS_ReadFileDir(qpath, NULL, qfalse, buffer);
+#endif
 }
 
 /*
@@ -2541,7 +2669,7 @@ int	FS_GetModList( char *listbuf, int bufsize ) {
 	qboolean bDrop = qfalse;
 
 	// paths to search for mods
-	const char * const paths[] = { fs_basepath->string, fs_homepath->string, fs_steampath->string, fs_gogpath->string };
+	const char * const paths[] = { fs_basepath->string, fs_homepath->string, fs_steampath->string, fs_gogpath->string, fs_cdpath->string };
 
 	*listbuf = 0;
 	nMods = nTotal = 0;
@@ -2942,7 +3070,9 @@ void FS_AddGameDirectory( const char *path, const char *dir ) {
 	// Get .pk3 files
 	pakfiles = Sys_ListFiles(curpath, ".pk3", NULL, &numfiles, qfalse);
 
-	qsort( pakfiles, numfiles, sizeof(char*), paksort );
+	if ( pakfiles ) {
+		qsort( pakfiles, numfiles, sizeof(char*), paksort );
+	}
 
 	if ( fs_numServerPaks ) {
 		numdirs = 0;
@@ -3332,6 +3462,7 @@ static void FS_Startup( const char *gameName )
 	fs_packFiles = 0;
 
 	fs_debug = Cvar_Get( "fs_debug", "0", 0 );
+	fs_cdpath = Cvar_Get ("fs_cdpath", "", CVAR_INIT );
 	fs_basepath = Cvar_Get ("fs_basepath", Sys_DefaultInstallPath(), CVAR_INIT|CVAR_PROTECTED );
 	fs_basegame = Cvar_Get ("fs_basegame", "", CVAR_INIT );
 	homePath = Sys_DefaultHomePath();
@@ -3363,6 +3494,13 @@ static void FS_Startup( const char *gameName )
 	}
 
 	// add search path elements in reverse priority order
+	if (fs_cdpath->string[0]) {
+		FS_AddGameDirectory( fs_cdpath->string, gameName );
+	}
+	fs_microsoftstorepath = Cvar_Get("fs_microsoftstorepath", Sys_MicrosoftStorePath(), CVAR_INIT | CVAR_PROTECTED);
+	if (fs_microsoftstorepath->string[0]) {
+		FS_AddGameDirectory(fs_microsoftstorepath->string, gameName);
+	}
 	fs_gogpath = Cvar_Get ("fs_gogpath", Sys_GogPath(), CVAR_INIT|CVAR_PROTECTED );
 	if (fs_gogpath->string[0]) {
 		FS_AddGameDirectory( fs_gogpath->string, gameName );
@@ -3391,6 +3529,9 @@ static void FS_Startup( const char *gameName )
 
 	// check for additional base game so mods can be based upon other mods
 	if ( fs_basegame->string[0] && Q_stricmp( fs_basegame->string, gameName ) ) {
+		if (fs_cdpath->string[0]) {
+			FS_AddGameDirectory(fs_cdpath->string, fs_basegame->string);
+		}
 		if (fs_gogpath->string[0]) {
 			FS_AddGameDirectory(fs_gogpath->string, fs_basegame->string);
 		}
@@ -3407,6 +3548,9 @@ static void FS_Startup( const char *gameName )
 
 	// check for additional game folder for mods
 	if ( fs_gamedirvar->string[0] && Q_stricmp( fs_gamedirvar->string, gameName ) ) {
+		if (fs_cdpath->string[0]) {
+			FS_AddGameDirectory(fs_cdpath->string, fs_gamedirvar->string);
+		}
 		if (fs_gogpath->string[0]) {
 			FS_AddGameDirectory(fs_gogpath->string, fs_gamedirvar->string);
 		}
@@ -3458,6 +3602,64 @@ static void FS_Startup( const char *gameName )
 
 #ifndef STANDALONE
 #ifdef ELITEFORCE
+/*
+===================
+FS_AppendUserFriendlyPakList
+===================
+*/
+static void FS_AppendUserFriendlyPakList( char *buf, size_t bufsize, int foundPakFiles, int numPakFiles )
+{
+	int missingCount = 0;
+	int missingIndex = 0;
+	int missingMin = numPakFiles;
+	int missingMax = 0;
+	qboolean missingConsecutive = qtrue;
+	int i;
+
+	for ( i = 0; i < numPakFiles; i++ ) {
+		if ( foundPakFiles & ( 1 << i ) ) {
+			continue;
+		}
+
+		missingCount++;
+
+		if ( missingMin > i ) {
+			missingMin = i;
+		}
+		if ( missingMax < i ) {
+			missingMax = i;
+		}
+
+		if ( i > missingMin && ( foundPakFiles & ( 1<< ( i - 1 ) ) ) ) {
+			missingConsecutive = qfalse;
+		}
+	}
+
+	if ( missingConsecutive && missingMax >= missingMin + 2 ) {
+		Q_strcat( buf, bufsize,
+				va( " \"pak%d.pk3\" through \"pak%d.pk3\"",
+					missingMin, missingMax ) );
+	} else {
+		for ( i = 0; i < numPakFiles; i++ ) {
+			if ( foundPakFiles & (1<<i) ) {
+				continue;
+			}
+
+			if ( missingIndex > 0 && missingCount > 2 ) {
+				Q_strcat( buf, bufsize, "," );
+			}
+
+			if ( missingIndex == missingCount - 1 && missingCount > 1 ) {
+				Q_strcat( buf, bufsize, " and" );
+			}
+
+			Q_strcat( buf, bufsize, va( " \"pak%d.pk3\"", i ) );
+
+			missingIndex++;
+		}
+	}
+}
+
 /*
 ===================
 FS_CheckPak0
@@ -3595,6 +3797,8 @@ static void FS_CheckPak0( void )
 	const char	*pakBasename;
 	qboolean founddemo = qfalse;
 	unsigned int foundPak = 0, foundTA = 0;
+	qboolean installHome = qfalse;
+	char *installPath;
 
 	for( path = fs_searchpaths; path; path = path->next )
 	{
@@ -3724,49 +3928,89 @@ static void FS_CheckPak0( void )
 		}
 	}
 
+#ifdef __linux__
+	{
+		const char *p;
 
-	if(!com_standalone->integer && (foundPak & 0x1ff) != 0x1ff)
+		// Users can't write to the default Flatpak fs_basepath
+		if( ( p = getenv( "FLATPAK_ID" ) ) != NULL && *p != '\0' )
+			installHome = qtrue;
+	}
+#endif
+
+	if(installHome)
+		installPath = fs_homepath->string;
+	else
+		installPath = fs_basepath->string;
+
+	if(!com_standalone->integer && (foundPak & ((1<<NUM_ID_PAKS)-1)) != ((1<<NUM_ID_PAKS)-1))
 	{
 		char errorText[MAX_STRING_CHARS] = "";
 
-		if((foundPak & 0x01) != 0x01)
-		{
-			Q_strcat(errorText, sizeof(errorText),
-					"\"pak0.pk3\" is missing. Please copy it "
-					"from your legitimate Q3 CDROM. ");
-		}
+		Q_strcat(errorText, sizeof(errorText),
+				"Quake 3 data files are missing. Please copy");
 
-		if((foundPak & 0x1fe) != 0x1fe)
-		{
-			Q_strcat(errorText, sizeof(errorText),
-					"Point Release files are missing. Please "
-					"re-install the 1.32 point release. ");
-		}
+		FS_AppendUserFriendlyPakList(errorText, sizeof(errorText), foundPak, NUM_ID_PAKS);
 
 		Q_strcat(errorText, sizeof(errorText),
-				va("Also check that your ioq3 executable is in "
-					"the correct place and that every file "
-					"in the \"%s\" directory is present and readable", BASEGAME));
+				va(" from the \"%s\" directory in your Quake 3 install or CD-ROM to:\n\n"
+				"%s%c%s%c\n\n", BASEGAME, installPath, PATH_SEP, BASEGAME, PATH_SEP));
+
+		Q_strcat(errorText, sizeof(errorText),
+				"Quake 3 must be purchased to legitimately obtain pak0. "
+				"Quake 3 1.32 point release files (pak1 through pak8) "
+				"are freely available. For details see:\n\n"
+				"https://buy.ioquake3.org\n\n");
+
+		if(installHome)
+		{
+			Q_strcat(errorText, sizeof(errorText),
+					va("Also check that every file "
+						"in the \"%s\" directory is present and readable", BASEGAME));
+		}
+		else
+		{
+			Q_strcat(errorText, sizeof(errorText),
+					va("Also check that your ioq3 executable is in "
+						"the correct place and that every file "
+						"in the \"%s\" directory is present and readable", BASEGAME));
+		}
 
 		Com_Error(ERR_FATAL, "%s", errorText);
 	}
 
-	if(!com_standalone->integer && foundTA && (foundTA & 0x0f) != 0x0f)
+	if(!com_standalone->integer && (foundTA & ((1<<NUM_TA_PAKS)-1)) != ((1<<NUM_TA_PAKS)-1)
+			&& (!Q_stricmp(fs_gamedirvar->string, BASETA) || !Q_stricmp(fs_basegame->string, BASETA)))
 	{
 		char errorText[MAX_STRING_CHARS] = "";
 
-		if((foundTA & 0x01) != 0x01)
-		{
-			Com_sprintf(errorText, sizeof(errorText),
-					"\"" BASETA "%cpak0.pk3\" is missing. Please copy it "
-					"from your legitimate Quake 3 Team Arena CDROM. ", PATH_SEP);
-		}
+		Q_strcat(errorText, sizeof(errorText),
+				"Quake 3 Team Arena data files are missing. Please copy");
 
-		if((foundTA & 0x0e) != 0x0e)
+		FS_AppendUserFriendlyPakList(errorText, sizeof(errorText), foundTA, NUM_TA_PAKS);
+
+		Q_strcat(errorText, sizeof(errorText),
+				va(" from the \"%s\" directory in your Quake 3 Team Arena install or CD-ROM to:\n\n"
+				"%s%c%s%c\n\n", BASETA, installPath, PATH_SEP, BASETA, PATH_SEP));
+
+		Q_strcat(errorText, sizeof(errorText),
+				"Quake 3 Team Arena must be purchased to legitimately obtain pak0. "
+				"Quake 3 Team Arena point release files (pak1 through pak3) "
+				"are freely available. For details see:\n\n"
+				"https://buy.ioquake3.org\n\n");
+
+		if(installHome)
 		{
 			Q_strcat(errorText, sizeof(errorText),
-					"Team Arena Point Release files are missing. Please "
-					"re-install the latest Team Arena point release.");
+					va("Also check that every file "
+						"in the \"%s\" directory is present and readable", BASETA));
+		}
+		else
+		{
+			Q_strcat(errorText, sizeof(errorText),
+					va("Also check that your ioq3 executable is in "
+						"the correct place and that every file "
+						"in the \"%s\" directory is present and readable", BASETA));
 		}
 
 		Com_Error(ERR_FATAL, "%s", errorText);
@@ -4109,6 +4353,7 @@ void FS_InitFilesystem( void ) {
 	// we have to specially handle this, because normal command
 	// line variable sets don't happen until after the filesystem
 	// has already been initialized
+	Com_StartupVariable("fs_cdpath");
 	Com_StartupVariable("fs_basepath");
 	Com_StartupVariable("fs_homepath");
 	Com_StartupVariable("fs_game");
@@ -4127,6 +4372,21 @@ void FS_InitFilesystem( void ) {
 	// busted and error out now, rather than getting an unreadable
 	// graphics screen when the font fails to load
 	if ( FS_ReadFile( "default.cfg", NULL ) <= 0 ) {
+#ifdef __ANDROID__
+		// The retail game data is the one thing the port cannot ship. Tell the
+		// user exactly which files are needed and where to put them (shown in
+		// an Android dialog via Sys_Dialog before the fatal error).
+		Sys_Dialog( DT_ERROR,
+			va( "Copy pak0.pk3 - pak3.pk3 from your retail\n"
+			    "Elite Force copy into:\n\n"
+			    "%s/%s/\n\n"
+			    "then restart.", fs_basepath->string, BASEGAME ),
+			"Game data missing" );
+		// exit immediately — falling into Com_Error would stack a second,
+		// useless generic error dialog on top of this one (Sys_Exit is
+		// static to sys_main.c; nothing is initialized yet, plain exit is fine)
+		exit( 1 );
+#endif
 		Com_Error( ERR_FATAL, "Couldn't load default.cfg" );
 	}
 

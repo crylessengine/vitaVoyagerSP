@@ -392,6 +392,8 @@ typedef enum {
 	TRAP_TESTPRINTFLOAT
 } sharedTraps_t;
 
+typedef intptr_t (QDECL *vmMainProc)(int callNum, int arg0, int arg1, int arg2, int arg3, int arg4, int arg5, int arg6, int arg7, int arg8, int arg9, int arg10, int arg11);
+
 void	VM_Init( void );
 vm_t	*VM_Create( const char *module, intptr_t (*systemCalls)(intptr_t *), 
 				   vmInterpret_t interpret );
@@ -631,18 +633,24 @@ issues.
 #define FS_UI_REF		0x02
 #define FS_CGAME_REF	0x04
 // number of id paks that will never be autodownloaded from baseq3/missionpack
-#define NUM_ID_PAKS		9
 #ifndef ELITEFORCE
+#define NUM_ID_PAKS		9
 #define NUM_TA_PAKS		4
+#else
+#define NUM_ID_PAKS		4
 #endif
 
 #define	MAX_FILE_HANDLES	64
 
 #ifdef ELITEFORCE
   #ifdef DEDICATED
-  #	define Q3CONFIG_CFG "hmconfig_server.cfg"
+  #	define Q3CONFIG_CFG "efspconfig_server.cfg"
   #else
-  #	define Q3CONFIG_CFG "hmconfig.cfg"
+  // SP port (Route b): own config, NOT the Holomatch "hmconfig.cfg". A fresh
+  // SP-named file is created+owned by the app in its OBB dir, so user settings
+  // and gamepad/touch rebinds actually persist (the pushed hmconfig.cfg was
+  // shell-owned and read-only to the app, so writes to it failed).
+  #	define Q3CONFIG_CFG "efspconfig.cfg"
   #endif
 #else
   #ifdef DEDICATED
@@ -887,6 +895,12 @@ void		Com_RunAndTimeServerPacket(netadr_t *evFrom, msg_t *buf);
 qboolean	Com_IsVoipTarget(uint8_t *voipTargets, int voipTargetsSize, int clientNum);
 
 void		Com_StartupVariable( const char *match );
+
+// Write the archived cvar set to a config file in the home path (the same
+// routine `writeconfig <file>` and Com_WriteConfig_f() use). Declared because
+// the client writes the renderer choice at selection time: the app is usually
+// swiped away rather than quit, so waiting for shutdown would lose it.
+void		Com_WriteConfigToFile( const char *filename );
 // checks for and removes command line "+set var arg" constructs
 // if match is NULL, all set commands will be executed, otherwise
 // only a set with the exact name.  Only used during startup.
@@ -1113,6 +1127,9 @@ void IN_Init( void *windowData );
 void IN_Frame( void );
 void IN_Shutdown( void );
 void IN_Restart( void );
+#ifdef USE_FLEXIBLE_DISPLAY
+void IN_SyncMousePosition( void );
+#endif
 
 /*
 ==============================================================
@@ -1127,7 +1144,7 @@ NON-PORTABLE SYSTEM SERVICES
 void	Sys_Init (void);
 
 // general development dll loading for virtual machine testing
-void	* QDECL Sys_LoadGameDll( const char *name, intptr_t (QDECL **entryPoint)(int, ...),
+void	* QDECL Sys_LoadGameDll( const char *name, vmMainProc *entryPoint,
 				  intptr_t (QDECL *systemcalls)(intptr_t, ...) );
 void	Sys_UnloadDll( void *dllHandle );
 
@@ -1163,6 +1180,7 @@ qboolean	Sys_IsLANAddress (netadr_t adr);
 void		Sys_ShowIP(void);
 
 FILE	*Sys_FOpen( const char *ospath, const char *mode );
+void	Sys_Remove( const char *ospath );
 qboolean Sys_Mkdir( const char *path );
 FILE	*Sys_Mkfifo( const char *ospath );
 char	*Sys_Cwd( void );
@@ -1170,6 +1188,7 @@ void	Sys_SetDefaultInstallPath(const char *path);
 char	*Sys_DefaultInstallPath(void);
 char	*Sys_SteamPath(void);
 char	*Sys_GogPath(void);
+char	*Sys_MicrosoftStorePath(void);
 
 #ifdef __APPLE__
 char    *Sys_DefaultAppPath(void);
@@ -1177,8 +1196,8 @@ char    *Sys_DefaultAppPath(void);
 
 void  Sys_SetDefaultHomePath(const char *path);
 char	*Sys_DefaultHomePath(void);
-const char *Sys_Dirname( char *path );
-const char *Sys_Basename( char *path );
+const char *Sys_Dirname( const char *path );
+const char *Sys_Basename( const char *path );
 char *Sys_ConsoleInput(void);
 
 char **Sys_ListFiles( const char *directory, const char *extension, char *filter, int *numfiles, qboolean wantsubs );
@@ -1210,6 +1229,11 @@ dialogResult_t Sys_Dialog( dialogType_t type, const char *message, const char *t
 
 void Sys_RemovePIDFile( const char *gamedir );
 void Sys_InitPIDFile( const char *gamedir );
+
+#if defined(_WIN32) && defined(UNICODE)
+qboolean Sys_WideToUTF8( char *str, const unsigned short *wstr, int strCount );
+qboolean Sys_UTF8ToWide( unsigned short *wstr, const char *str, int wstrCount );
+#endif
 
 /* This is based on the Adaptive Huffman algorithm described in Sayood's Data
  * Compression book.  The ranks are not actually stored, but implicitly defined

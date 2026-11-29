@@ -23,8 +23,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #define __TR_PUBLIC_H
 
 #include "tr_types.h"
+#ifdef USE_VULKAN
+#include "vulkan/vulkan.h"
+#endif
 
+#ifdef USE_FLEXIBLE_DISPLAY
+#define	REF_API_VERSION		9
+#else
 #define	REF_API_VERSION		8
+#endif
 
 //
 // these are the functions exported by the refresh module
@@ -102,6 +109,16 @@ typedef struct {
 	qboolean (*inPVS)( const vec3_t p1, const vec3_t p2 );
 
 	void (*TakeVideoFrame)( int h, int w, byte* captureBuffer, byte *encodeBuffer, qboolean motionJpeg );
+
+	// EFSP savegame thumbnails: arm a 256x256 RGBA framebuffer capture (filled at the next end-of-frame,
+	// the same safe readback point as screenshots), and copy the latest captured thumbnail into dst
+	// (256*256*4 bytes, bottom-up RGBA). GetSaveThumb returns qfalse until a capture has completed.
+	void     (*RequestSaveThumb)( void );
+	qboolean (*GetSaveThumb)( byte *dst );
+
+#ifdef USE_FLEXIBLE_DISPLAY
+	qboolean	(*ResizeWindow)( int width, int height );
+#endif
 } refexport_t;
 
 //
@@ -135,7 +152,11 @@ typedef struct {
 	cvar_t	*(*Cvar_Get)( const char *name, const char *value, int flags );
 	void	(*Cvar_Set)( const char *name, const char *value );
 	void	(*Cvar_SetValue) (const char *name, float value);
+#ifdef USE_VULKAN
+	void	(*Cvar_CheckRange)( cvar_t *cv, const char *minVal, const char *maxVal, int type ); // Quake3e sig
+#else
 	void	(*Cvar_CheckRange)( cvar_t *cv, float minVal, float maxVal, qboolean shouldBeIntegral );
+#endif
 	void	(*Cvar_SetDescription)( cvar_t *cv, const char *description );
 
 	int		(*Cvar_VariableIntegerValue) (const char *var_name);
@@ -183,6 +204,36 @@ typedef struct {
 	void	(*Sys_GLimpSafeInit)( void );
 	void	(*Sys_GLimpInit)( void );
 	qboolean (*Sys_LowPhysicalMemory)( void );
+
+	// --- renderervk (Vulkan) port additions (harmless to gl2) ---
+	void (*GLimp_SetGamma)( unsigned char red[256], unsigned char green[256], unsigned char blue[256] );
+	void (*FreeAll)( void );
+	qboolean (*CL_IsMinimized)( void );
+	void (*Cvar_SetGroup)( cvar_t *var, int group );
+	int  (*Cvar_CheckGroup)( int group );
+	void (*Cvar_ResetGroup)( int group, qboolean resetModified );
+	const char *(*Cvar_VariableString)( const char *var_name );
+	void (*Cvar_VariableStringBuffer)( const char *var_name, char *buffer, int bufsize );
+	int  (*Com_RealTime)( qtime_t *qtime );
+	void (*GLimp_InitGamma)( glconfig_t *config );
+	void (*CL_SetScaling)( float factor, int captureWidth, int captureHeight );
+	void (*Sys_SetClipboardBitmap)( const byte *bitmap, int size );
+	size_t (*CL_SaveJPGToBuffer)( byte *buffer, size_t bufSize, int quality, int image_width, int image_height, byte *image_buffer, int padding );
+	void (*CL_SaveJPG)( const char *filename, int quality, int image_width, int image_height, byte *image_buffer, int padding );
+#ifdef USE_VULKAN
+	void  (*VKimp_Init)( glconfig_t *config );
+	void  (*VKimp_Shutdown)( qboolean unloadDLL );
+	void *(*VK_GetInstanceProcAddr)( VkInstance instance, const char *name );
+	qboolean (*VK_CreateSurface)( VkInstance instance, VkSurfaceKHR *surface );
+#endif
+
+	// SMP / render-thread support (r_smp). The renderer only calls these when it
+	// successfully spawned a render thread (glConfig.smpActive).
+	qboolean (*GLimp_SpawnRenderThread)( void (*function)( void ) );
+	void *(*GLimp_RendererSleep)( void );
+	void (*GLimp_FrontEndSleep)( void );
+	void (*GLimp_WakeRenderer)( void *data );
+	void (*GLimp_ShutdownRenderThread)( void );
 } refimport_t;
 
 

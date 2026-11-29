@@ -1,53 +1,209 @@
-<img src="https://raw.githubusercontent.com/zturtleman/lilium-voyager/master/misc/lilium.png" width="64">
+# vitaVoyager-SP
 
-**Lilium Voyager** is a fork of [ioquake3](https://github.com/ioquake/ioq3) for running _Star Trek Voyager: Elite Force Holomatch_ (multiplayer). It is based on Thilo Schulz' [ioEF engine](http://thilo.kickchat.com/efport-progress/) (also known as iostvoyHM). The focus for Lilium Voyager is to maintain Elite Force multiplayer support on newer ioquake3 versions.
+A PS Vita port of the **Star Trek: Voyager - Elite Force single-player campaign**. Port by crylessengine.
 
-Differences from ioEF 1.38-rc1 (2011):
+It is a fork of [Rinnegatamante/vitaVoyager](https://github.com/Rinnegatamante/vitaVoyager), which runs Elite Force *Holomatch* (multiplayer) on the Vita. This port adds the single-player campaign.
 
-  * Player origin rounding is compatible with the original QVMs (x86, x86_64).
-  * Fixed "read past end of server message" error after downloading a pk3 using EF 1.2 protocol (24).
-  * Network compatible with ioEF 1.37.
-  * Dedicated servers are listed on official Raven master server.
-  * Client and server use separate config files (from ioq3).
-  * Better compatibility with newer operating systems (from ioq3).
-  * VoIP uses Opus codec instead of Speex (from ioq3).
-  * Support for ioquake3's OpenGL2 renderer.
+**No game data is included.** You need your own copy of the retail game (GOG or CD, patched). This is an unofficial, non-commercial fan project (see [Disclaimer](#disclaimer)).
 
-Lilium Voyager code commits: [compare/upstream...master](https://github.com/zturtleman/lilium-voyager/compare/upstream...master)
+## Status
 
-The source code for the Elite Force game, cgame, and ui code is not included as it remains under a non-free license.
+The full campaign runs on a real PS Vita: menus, missions, map changes, saving and loading, voice-over and music, and cutscenes. The game is playable, but not polished.
 
+### Known issues
 
-## Compiling
+1. **Long loading times.** A level load takes about 50-80 seconds on a Vita. Sound loading and texture decoding are the largest parts.
+2. **Black star background.** Sky boxes are not drawn, so space seen through windows and viewscreens (for example the Voyager bridge viewscreen and the Virtual Voyager decks) and some skylights show solid black.
+3. **Frame rate can fall below 30 fps** in heavier areas. The game is CPU-bound on the main thread; the GPU is not the limit.
 
-Lilium Voyager is compiled using `make`. For details see [building ioquake3](http://wiki.ioquake3.org/Building_ioquake3) and the [ioquake3 readme](README-ioq3.md).
+Smaller issues:
 
-The Visual Studio project files are not supported.
+- Mirrors (`misc_portal_surface`, e.g. crew quarters glass) render black.
+- Save-game thumbnails are blank (reading back the framebuffer crashed vitaGL). Saves themselves work, and the loading screen can be plain black where the thumbnail would be.
+- Audio does not use OpenAL; it goes through the base DMA mixer (`psp2_snd.c`).
 
-Additional make variables not in ioquake3:
-* `USE_CODEC_MP3=1` - Enable MP3 support using libmad (defaults to 1).
-* `USE_INTERNAL_MP3=1` - Use libmad in the local source tree (defaults to 1).
+Bug reports are welcome. Please attach `ux0:data/voyagersp/efsp.log`, and `perf.log` for performance problems.
 
+## Requirements and installation
 
-## Discussion
+You need:
 
-  * [Discord (Fragmint★Wonderland)](https://discord.gg/7J2pjGD)
+- A Vita with custom firmware (HENkaku/Ensō or similar) and VitaShell.
+- `libshacccg.suprx` in `ur0:data/`. It is **not** distributed here; extract it yourself, following any vitaGL game's guide.
+- The retail game data: `pak0.pk3`, `pak1.pk3`, `pak2.pk3` and `pak3.pk3` from the `BaseEF` folder of your GOG or CD install (with the official patch).
 
+Steps:
 
-## License
+1. Make sure `ur0:data/libshacccg.suprx` exists.
+2. Install `vitaVoyagerSP.vpk` with VitaShell.
+3. Copy the four pak files into `ux0:data/voyagersp/baseEF/`.
+4. Optional: convert the cutscenes (see below).
+5. Launch **Elite Force SP** from LiveArea.
 
-Lilium Voyager is licensed under [the GNU GPLv2](COPYING.txt) (or at your option, any later version).
+You do not need the retail `efgamex86.dll`; the game modules are inside the VPK.
 
+Logs, for bug reports:
 
-## Credits
+- `ux0:data/voyagersp/log.txt`: the engine console.
+- `ux0:data/voyagersp/efsp.log`: the SP bridge (load timing, video, errors).
+- `ux0:data/voyagersp/perf.log`: performance log, when enabled.
 
-* Quake 3 - id Software
-* ioquake3 - ioquake3 contributors
-* ioEF - Thilo Schulz & contributers
-* Lilium Voyager - Zack Middleton
+Settings are saved to `ux0:data/voyagersp/baseEF/efspconfig.cfg`.
 
+<a id="cutscene-conversion"></a>
+## Cutscene conversion (optional)
 
-## Contributing
+The original Bink videos are decoded in software on the Vita's CPU and play slowly. If you convert them once on a PC to H.264 MP4, the Vita plays them in hardware at full speed. Without converted files the game falls back to the Bink videos.
 
-Please submit all patches as a GitHub pull request.
+You need:
 
+- Python 3.
+- An ffmpeg build with the Bink decoder and libx264.
+
+The videos are encoded anamorphically at 960x544; the engine draws them into a 4:3 area, so they appear at the correct aspect.
+
+### Windows
+
+1. Install [Python 3](https://www.python.org/) (tick "Add python to PATH").
+2. Download an ffmpeg "full" build, for example from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/), and unpack it.
+3. Check the build (in a Command Prompt):
+   ```
+   ffmpeg -decoders | findstr bink
+   ffmpeg -encoders | findstr libx264
+   ```
+   Both commands must print a line.
+4. Run `tools\convert_videos.bat "<game>\BaseEF\pak0.pk3" "<path to ffmpeg.exe>"`, or start it without arguments and it asks for the paths. It writes the MP4 files to a `video` folder next to the script. A third argument sets another output folder.
+
+Equivalent command without the wrapper:
+
+```
+python tools\convert_videos.py "<game>\BaseEF\pak0.pk3" out "<path to ffmpeg.exe>"
+```
+
+### Linux and macOS
+
+The ffmpeg from most Linux distributions has both the Bink decoder and libx264; on macOS use Homebrew's `ffmpeg`. Check:
+
+```sh
+ffmpeg -decoders | grep bink
+ffmpeg -encoders | grep libx264
+python3 tools/convert_videos.py "<game>/BaseEF/pak0.pk3" out <path to ffmpeg>
+```
+
+The last argument may be omitted if `ffmpeg` is in your PATH.
+
+### Copy to the Vita
+
+Copy `out/*.mp4` (or the contents of the `video` folder) to `ux0:data/voyagersp/baseEF/video/`. The `vita_video` setting (see below) selects which videos are used; the default (2) uses an MP4 when present and Bink otherwise.
+
+**The converted videos are the game's copyrighted content. Use them for yourself only; never share or upload them.**
+
+## Controls and settings
+
+### Controls (defaults)
+
+| Vita | Action |
+|---|---|
+| Left stick | Move |
+| Right stick | Look |
+| R | Fire |
+| L | Alt fire |
+| Cross | Jump |
+| Circle | Crouch |
+| Square | Use |
+| Triangle / D-pad up | Next weapon |
+| D-pad down | Previous weapon |
+| D-pad left | Walk (hold) |
+| D-pad right | Centre view |
+| Start | Menu (Escape) |
+| Select | Enter |
+| Select + Triangle | Toggle the performance overlay |
+| Select + Square | Toggle the 30 FPS lock |
+| Select + Circle | Toggle performance logging to `perf.log` |
+
+To restore these defaults after rebinding, set `in_vitaDefaults 0` and restart.
+
+### Settings (console)
+
+| Setting | Effect |
+|---|---|
+| `vita_perf 0/1` | Performance overlay off/on (same as Select + Triangle) |
+| `vita_fpslock 0/30` | 30 FPS lock, paced to the display's vertical refresh (same as Select + Square) |
+| `vita_perflog 0/1` | Performance log off/on (same as Select + Circle), see below |
+| `vita_msaa 4/2/0` | Multisample anti-aliasing level. Lower values cost less GPU time. Takes effect after restarting the game. |
+| `vita_video 0/1/2` | Cutscenes: `0` none, `1` original Bink from the pak (software, uses the low-res `_lo` videos), `2` converted MP4 decoded in hardware when present, otherwise Bink (default) |
+
+## Performance overlay
+
+Press **Select + Triangle**, or set `vita_perf 1` in the console, to show an overlay in the top-left corner. It refreshes twice a second (`code/psp2/psp2_perf.c`).
+
+| Line | What it shows |
+|---|---|
+| FPS | Frames per second, plus the average and worst frame time |
+| CPU main / rend / audio | Load on the engine thread, the SMP renderer thread (`r_smp`) and the audio thread, each as a % of one core, from the thread's run-time counter. Also the ARM clock. |
+| GPU wait | Share of each frame spent blocked in `vglSwapBuffers`, plus the GPU clock. The Vita has no user-mode API for true GPU load, so a high value means you're GPU- or vsync-bound. |
+| RAM heap | Heap memory in use, out of the 256 MB newlib heap |
+| VRAM | vitaGL CDRAM used, out of the total |
+
+Vita3K reports 0% CPU and an invalid VRAM free size, so check those two lines on real hardware.
+
+The overlay's last two lines show the lock and log state.
+
+**Performance log.** Press **Select + Circle**, or set `vita_perflog 1`, to append the overlay numbers twice a second to `ux0:data/voyagersp/perf.log`. Logging keeps running with the overlay hidden and stays on across restarts until you turn it off. Each session starts with a `# log start` header naming the columns:
+
+```
+t fps avgms maxms main% rend% audio% gpuwait% armMHz gpuMHz heapMB vramMB lock
+```
+
+`t` is seconds since the game started. `vramMB` is `-1` where the free size is invalid (emulators). Level-load timing lines (`load <map>: total ...`) are written to the same file.
+
+## Building
+
+Build with [VitaSDK](https://vitasdk.org) on Linux or in WSL (tested with GCC 15.2 from `vdpm`, plus the vitaGL, mathneon, libmad and vorbis packages). The source path must not contain spaces. On Windows, build inside WSL from a copy in the Linux filesystem.
+
+```sh
+tools/build_ffmpeg_bink.sh   # once: minimal Bink-only FFmpeg -> build/ffmpeg
+make -j$(nproc)              # -> vitaVoyagerSP.vpk  (make BINK=0 builds without cutscene support)
+```
+
+`tools/parse_psp2dmp.py` decodes Vita crash dumps (`ux0:data/psp2core-*.psp2dmp`). It translates addresses back to ELF addresses, because the Vita relocates the eboot, so they can be passed to `arm-vita-eabi-addr2line`.
+
+## How the SP modules are hosted
+
+The single-player game and UI code (`efgame/src`) is under a different license from the engine (see Licensing). So it is **not linked into the GPL engine**. It is built as two separate files inside the VPK:
+
+- `modules/efgame.mod`: game, cgame and ICARUS (entry points `GetGameAPI`, `vmMain`, `dllEntry`)
+- `modules/efui.mod`: the UI (entry point `GetUIAPI`)
+
+A small loader in the engine (`sp/sp_vita_loader.c`) loads these files at run time and talks to them only through the `GetGameAPI` / `GetUIAPI` function tables. This is the same arrangement as the retail game (`efgamex86.dll`), Elite-Reinforce, and VoyagerSP-Android (`libefgame.so`). A module file placed in `ux0:data/voyagersp/modules/` overrides the one in the VPK. The VPK also carries the license texts in `licenses/`.
+
+The Vita has no general-purpose `dlopen` for C++ modules, so the port builds and loads them like this (see the `Makefile` module rules, `sp/sp_vita_loader.c`, `sp/sp_vita_module.c`):
+
+1. Each module is partially linked into one relocatable object (`ld -r -d`).
+2. Every symbol except the entry points is localized with `objcopy` and debug info is stripped. The result is the `.mod` file.
+3. At run time the loader puts the code into an executable memory block (`sceKernelAllocMemBlockForVM`, as the QVM JIT does) and the data into the heap, and applies the ARM relocations. The modules only import C/C++ runtime functions (libc, libm, libstdc++), which are resolved from a name table generated at build time (`tools/gen_spmod_syms.awk`). Static constructors run once after loading.
+
+The Android port unloads and reloads the game module on **every map change** (and the UI module on every UI reload), so each map starts with freshly zeroed globals. That copies the retail `stvoy.exe` behaviour (`FreeLibrary` + `LoadLibrary`), which the game code depends on. `dlopen`/`dlsym`/`dlclose` therefore map onto a small registry (`sp/sp_vita_dl.h`):
+
+- The first open loads the module and snapshots its writable data, after its static constructors have run.
+- Every later open restores that snapshot. Restoring the post-constructor image, rather than zeroing, keeps empty STL containers valid.
+
+The static constructors were audited. None of them leave heap memory that the game could later free and that a restore would then resurrect. Heap memory owned by a module at reload time is leaked, as with an unload that skips destructors; it amounts to a few KB per map.
+
+## Licensing
+
+Short version (details in [LICENSES/README.md](LICENSES/README.md), credits in [CREDITS.md](CREDITS.md)):
+
+- The engine (`eboot.bin`: `code/`, `sp/`) is GPLv2 or later ([LICENSES/GPL-2.0.txt](LICENSES/GPL-2.0.txt)).
+- The SP game and UI modules (`efgame/`, built as `efgame.mod` and `efui.mod`) are Raven Software's released Elite Force source, under the "STEF Game Source License" ([LICENSES/STEF-Game-Source-License.txt](LICENSES/STEF-Game-Source-License.txt)): free, non-commercial, electronic distribution only, the license must accompany each copy, and modifications are only for use with the full retail game. This port is free, non-commercial and needs the retail game.
+- Third-party libraries keep their own licenses (see CREDITS.md).
+
+The original lilium-voyager README is kept as [README-lilium.md](README-lilium.md).
+
+## Disclaimer
+
+Star Trek and related marks are the property of Paramount/CBS Studios. Elite Force is published by Activision and was developed by Raven Software. This is an unofficial, non-commercial fan port. It is not affiliated with or endorsed by any of them. No game assets are included or distributed.
+
+## AI use
+
+This port (by crylessengine) was written with substantial help from an AI coding assistant (Claude, by Anthropic). It was built and tested on a real Vita, but expect rough edges.

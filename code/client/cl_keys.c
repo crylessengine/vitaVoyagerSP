@@ -20,7 +20,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 ===========================================================================
 */
 #include "client.h"
+#ifdef __PSP2__
 #include <vitasdk.h>
+#endif
+#include "../../sp/sp_ui.h"   // EF1 SP native UI (libefui.so) drive hooks
 
 /*
 
@@ -317,6 +320,13 @@ keyname_t keynames[] =
 	{"PAD0_LEFTTRIGGER", K_PAD0_LEFTTRIGGER },
 	{"PAD0_RIGHTTRIGGER", K_PAD0_RIGHTTRIGGER },
 
+	{"PAD0_MISC1", K_PAD0_MISC1 },
+	{"PAD0_PADDLE1", K_PAD0_PADDLE1 },
+	{"PAD0_PADDLE2", K_PAD0_PADDLE2 },
+	{"PAD0_PADDLE3", K_PAD0_PADDLE3 },
+	{"PAD0_PADDLE4", K_PAD0_PADDLE4 },
+	{"PAD0_TOUCHPAD", K_PAD0_TOUCHPAD },
+
 	{NULL,0}
 };
 
@@ -438,7 +448,7 @@ void Field_Paste( field_t *edit ) {
 	// send as if typed, so insert / overstrike works properly
 	pasteLen = strlen( cbd );
 	for ( i = 0 ; i < pasteLen ; i++ ) {
-		Field_CharEvent( edit, cbd[i] );
+		Field_CharEvent( edit, cbd[i] & 255 );
 	}
 
 	Z_Free( cbd );
@@ -1267,6 +1277,15 @@ void CL_KeyDownEvent( int key, unsigned time )
 	}
 
 
+	// EF1 SP 1:1 (matches the retail engine key handler): a key/tap with no
+	// key-catcher during an IN-GAME cinematic overlay (clc.state stays CA_ACTIVE) skips it via
+	// the 1.2s-guarded SCR_StopCinematic, which clears cl_paused and resumes the mission. This
+	// replaces the broken old behavior where mission FMVs (routed through CA_CINEMATIC) sent a
+	// tap to CL_Disconnect_f -> main menu. The key is consumed either way (returns here).
+	if ( ( key < 128 || key == K_MOUSE1 ) && Key_GetCatcher( ) == 0 && CL_SkipInGameCinematic() ) {
+		return;
+	}
+
 	// keys can still be used for bound actions
 	if ( ( key < 128 || key == K_MOUSE1 ) &&
 		( clc.demoplaying || clc.state == CA_CINEMATIC ) && Key_GetCatcher( ) == 0 ) {
@@ -1284,6 +1303,14 @@ void CL_KeyDownEvent( int key, unsigned time )
 			Message_Key( key );
 			return;
 		}
+#ifdef __PSP2__
+		// no keyboard toggle key on the Vita: START (escape) closes an open console
+		if ( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) {
+			Con_ToggleConsole_f();
+			Key_ClearStates();
+			return;
+		}
+#endif
 
 #ifndef ELITEFORCE
 		// escape always gets out of CGAME stuff
@@ -1296,23 +1323,43 @@ void CL_KeyDownEvent( int key, unsigned time )
 
 		if ( !( Key_GetCatcher( ) & KEYCATCH_UI ) ) {
 			if ( clc.state == CA_ACTIVE && !clc.demoplaying ) {
-				VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_INGAME );
+				if ( SPUI_IsActive() ) SPUI_SetActiveMenu( "ingame" );
+				else VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_INGAME );
 			}
 			else if ( clc.state != CA_DISCONNECTED ) {
 				CL_Disconnect_f();
 				S_StopAllSounds();
-				VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_MAIN );
+				if ( SPUI_IsActive() ) SPUI_SetActiveMenu( "main" );
+				else VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_MAIN );
 			}
+
+#ifdef USE_FLEXIBLE_DISPLAY
+			cls.syncUICursor = qtrue;
+#endif
 			return;
 		}
 
 #ifdef ELITEFORCE
-		VM_Call( uivm, UI_KEY_EVENT, key );
+		if ( SPUI_IsActive() ) SPUI_KeyEvent( key, 1 );
+		else VM_Call( uivm, UI_KEY_EVENT, key );
 #else
 		VM_Call( uivm, UI_KEY_EVENT, key, qtrue );
 #endif
 		return;
 	}
+
+#ifndef __ANDROID__
+	/* Weapon-fire force feedback (desktop): pulse the controller whenever the
+	   first press of a key bound to +attack arrives, whether it came from the
+	   mouse, the keyboard or a gamepad trigger.  IN_Rumble is a no-op when no
+	   rumble-capable pad is open or in_rumble is 0. */
+	if ( clc.state == CA_ACTIVE && Key_GetCatcher( ) == 0 &&
+	     keys[key].repeats == 1 ) {
+		const char *bind = Key_GetBinding( key );
+		if ( bind && !Q_stricmp( bind, "+attack" ) )
+			IN_Rumble( 0.35f, 0.12f, 90 );
+	}
+#endif
 
 	// send the bound action
 	CL_ParseBinding( key, qtrue, time );
@@ -1321,9 +1368,11 @@ void CL_KeyDownEvent( int key, unsigned time )
 	if ( Key_GetCatcher( ) & KEYCATCH_CONSOLE ) {
 		Console_Key( key );
 	} else if ( Key_GetCatcher( ) & KEYCATCH_UI ) {
-		if ( uivm ) {
+		if ( SPUI_IsActive() ) {
+			SPUI_KeyEvent( key, 1 );
+		} else if ( uivm ) {
 			VM_Call( uivm, UI_KEY_EVENT, key, qtrue );
-		} 
+		}
 #ifndef ELITEFORCE
 	} else if ( Key_GetCatcher( ) & KEYCATCH_CGAME ) {
 		if ( cgvm ) {
@@ -1410,7 +1459,8 @@ void CL_CharEvent( int key ) {
 	}
 	else if ( Key_GetCatcher( ) & KEYCATCH_UI )
 	{
-		VM_Call( uivm, UI_KEY_EVENT, key | K_CHAR_FLAG, qtrue );
+		if ( SPUI_IsActive() ) SPUI_KeyEvent( key | K_CHAR_FLAG, 1 );
+		else VM_Call( uivm, UI_KEY_EVENT, key | K_CHAR_FLAG, qtrue );
 	}
 	else if ( Key_GetCatcher( ) & KEYCATCH_MESSAGE ) 
 	{

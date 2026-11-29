@@ -1448,5 +1448,9 @@ refexport_t *GetRefAPI ( int apiVersion, refimport_t *rimp ) {
 
 	re.TakeVideoFrame = RE_TakeVideoFrame;
 
+	// EF1 SP savegame thumbnails (tr_backend.c)
+	re.RequestSaveThumb = RE_RequestSaveThumb;
+	re.GetSaveThumb = RE_GetSaveThumb;
+
 	return &re;
 }

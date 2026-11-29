@@ -22,7 +22,9 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // cl_main.c  -- client main loop
 
 #include "client.h"
+#include "../../sp/sp_ui.h"   // EF1 SP native UI (libefui.so) drive hooks
 #include <limits.h>
+#include <float.h>          // FLT_MAX: the "no upper/lower bound" sentinel, see CL_VK_CvarCheckRange
 
 #include "../sys/sys_local.h"
 #include "../sys/sys_loadlib.h"
@@ -108,6 +110,7 @@ cvar_t	*j_yaw_axis;
 cvar_t	*j_forward_axis;
 cvar_t	*j_side_axis;
 cvar_t	*j_up_axis;
+cvar_t	*gp_lookSens;	// gamepad look-speed multiplier (yaw+pitch), surfaced in the joystick settings menu
 
 cvar_t	*cl_activeAction;
 
@@ -127,6 +130,12 @@ cvar_t	*cl_consoleKeys;
 
 cvar_t	*cl_rate;
 
+#ifdef USE_FLEXIBLE_DISPLAY
+cvar_t	*cl_viewsize;
+cvar_t	*cl_viewmode;
+cvar_t	*cl_flexibleDisplay;
+#endif
+
 clientActive_t		cl;
 clientConnection_t	clc;
 clientStatic_t		cls;
@@ -140,6 +149,53 @@ qboolean			cl_oldGameSet;
 refexport_t	re;
 #ifdef USE_RENDERER_DLOPEN
 static void	*rendererLib = NULL;
+
+// Renderer module file name, built from `cl_renderer`.
+//
+// The cvar holds the bare backend name ("vulkan"); the file name is
+// platform-decorated because the two packagers differ:
+//   Linux   : renderer_vulkan.so        -- a plain file in Release/, found by
+//                                          Sys_LoadDll via Sys_BinaryPath()
+//   Android : librenderer_vulkan.so     -- an APK native library; Android's
+//                                          packager only accepts "lib<name>.so"
+//                                          and dlopen()s it by that bare name
+// There is no arch suffix: an APK is already split per ABI under lib/<abi>/, and
+// the desktop Release/ ships one architecture. (EF2's contract is
+// "renderer_<name>"; only the platform decoration differs.)
+#ifdef __ANDROID__
+#define RENDERER_MODULE_NAME "librenderer_"
+#else
+#define RENDERER_MODULE_NAME "renderer_"
+#endif
+#define RENDERER_MODULE_EXT DLL_EXT
+
+// Renderer diagnostics that are NOT part of refexport_t. The client drives
+// Mali/PowerVR GPU-device-loss recovery from the renderer's own lost-device
+// flag, so those three entry points are resolved from the module at load time
+// (they are Q_EXPORTed by renderervk). A renderer that does not provide them
+// simply never reports a lost device; the static build calls them directly.
+static qboolean (*renderer_device_lost)( void );
+static void     (*renderer_clear_device_lost)( void );
+static int      (*renderer_device_lost_report)( char *out, int outSize );
+
+static qboolean CL_VK_DeviceLost( void ) {
+	return renderer_device_lost ? renderer_device_lost() : qfalse;
+}
+static void CL_VK_ClearDeviceLost( void ) {
+	if ( renderer_clear_device_lost )
+		renderer_clear_device_lost();
+}
+static int CL_VK_DeviceLostReport( char *out, int outSize ) {
+	return renderer_device_lost_report ? renderer_device_lost_report( out, outSize ) : 0;
+}
+
+#define vk_device_lost()             CL_VK_DeviceLost()
+#define vk_clear_device_lost()       CL_VK_ClearDeviceLost()
+#define vk_device_lost_report(a, b)  CL_VK_DeviceLostReport( (a), (b) )
+#else
+extern qboolean vk_device_lost( void );
+extern void     vk_clear_device_lost( void );
+extern int      vk_device_lost_report( char *out, int outSize );
 #endif
 
 ping_t	cl_pinglist[MAX_PINGREQUESTS];
@@ -1393,6 +1449,19 @@ void CL_ClearState (void) {
 //	S_StopAllSounds();
 
 	Com_Memset( &cl, 0, sizeof( cl ) );
+
+#ifndef __ANDROID__
+	/*
+	 * Desktop mouse-look safety net.  CL_MouseMove multiplies the delta by
+	 * cl.cgameSensitivity, which the cgame refreshes every frame through
+	 * CG_SETUSERCMDVALUE (cgi_SetUserCmdValue -> sp_bridge.cpp ->
+	 * CL_SetUserCmdValue) as cg.refdef.fov_y / 75.  A zero here would make
+	 * mouse look dead until the first cgame frame; start it at the neutral
+	 * 1.0 so the desktop path can never inherit the CL_ClearState zero.
+	 * (On Android this is left untouched to keep that build byte-identical.)
+	 */
+	cl.cgameSensitivity = 1.0f;
+#endif
 }
 
 /*
@@ -1490,8 +1559,12 @@ void CL_Disconnect( qboolean showMainMenu ) {
 		clc.demofile = 0;
 	}
 
-	if ( uivm && showMainMenu ) {
-		VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_NONE );
+	if ( ( uivm || SPUI_IsActive() ) && showMainMenu ) {
+		if ( SPUI_IsActive() ) SPUI_SetActiveMenu( NULL );
+		else VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_NONE );
+#ifdef USE_FLEXIBLE_DISPLAY
+		cls.syncUICursor = qtrue;
+#endif
 	}
 
 	SCR_StopCinematic ();
@@ -1995,6 +2068,17 @@ doesn't know what graphics to reload
 =================
 */
 void CL_Vid_Restart_f( void ) {
+
+	// EF1 SP (Route-b): the SP cgame is the dlopen'd libefgame.so, NOT the engine cgvm, so the renderer
+	// teardown/reinit below would invalidate every SP model/shader handle while the SP cgame keeps running
+	// with stale handles -> black/garbled world. CL_InitCGame() at the tail only re-inits the HM cgvm, never
+	// the SP bridge. Refuse the restart while an SP game is live; the changed r_* cvars are archived and take
+	// effect on the next SP map load (Video Apply / Controls Reset-Defaults reach here in-game).
+	{ extern int SP_IsActive(void);
+	  if ( SP_IsActive() && Cvar_VariableIntegerValue("sp_dropHM") ) {
+		Com_Printf("vid_restart deferred: settings saved, applied on next map load (SP game active)\n");
+		return;
+	  } }
 
 	// Settings may have changed so stop recording now
 	if( CL_VideoRecording( ) ) {
@@ -2967,6 +3051,9 @@ CL_CheckTimeout
 ==================
 */
 void CL_CheckTimeout( void ) {
+	// EF1 SP (Route b): the game runs in-process with no server packets, so clc.lastPacketTime never
+	// advances and this would always "time out" and drop to the menu. SP has no connection to lose.
+	{ extern int SP_IsActive(void); if ( SP_IsActive() ) return; }
 	//
 	// check timeout
 	//
@@ -3031,9 +3118,153 @@ CL_Frame
 
 ==================
 */
+// Mali/PowerVR GPU-loss recovery. The renderer (renderervk/vk.c) now treats
+// VK_ERROR_DEVICE_LOST as non-fatal at every GPU-sync point: it sets a flag
+// (vk_device_lost()) and skips, instead of the old ri.Error(ERR_FATAL) that
+// hard-crashed (and, via CL_Shutdown re-hitting the dead device, tripped
+// Com_Error's recursive guard into a terminal Sys_Error). Here we act on that
+// flag: a lost VkDevice can never be used again, so destroy it (keeping the SDL
+// window) and build a fresh one, then reload the level so the SP cgame
+// re-registers all its media into the new device. This is why a plain
+// vid_restart is unsafe in SP (stale cgame handles) but this is not -- we reload.
+//
+// The three vk_device_lost* entry points are declared at the top of this file:
+// extern in a static build, resolved from the renderer module with dlopen.
+extern int      SP_IsActive( void );
+void CL_InitRenderer( void ); // defined below; forward-declared for the recovery driver
+
+// A device that loses on the heavy transition load will lose again the moment we
+// reload that same map -- reloading forever is exactly the "stuck constantly
+// reloading" hang seen on weak Bifrost parts (Mali-G52) where USE_UPLOAD_QUEUE
+// cut the storm enough to dodge the fatal crash but not enough to survive the
+// load. So we bound the retries: CL_DEVICE_LOST_MAX_STREAK consecutive recoveries
+// with no healthy run of frames in between means this GPU can't render this
+// content -- give up and drop to the main menu instead of hanging. The streak is
+// cleared in CL_Frame once CL_DEVICE_LOST_HEALTHY_FRAMES real frames render
+// cleanly, so an isolated one-off loss never counts toward the give-up limit.
+#define CL_DEVICE_LOST_MAX_STREAK     3
+#define CL_DEVICE_LOST_HEALTHY_FRAMES 90
+static int cl_deviceLostStreak = 0;
+static int cl_deviceLostHealthy = 0;
+
+// Called from CL_Frame after a frame renders with a live device: count clean
+// frames and, once we've strung enough together, consider the device recovered.
+void CL_NoteHealthyFrame( void ) {
+	if ( cl_deviceLostStreak > 0 && ++cl_deviceLostHealthy >= CL_DEVICE_LOST_HEALTHY_FRAMES ) {
+		cl_deviceLostStreak = 0;
+		cl_deviceLostHealthy = 0;
+	}
+}
+
+// Build the give-up crash log (client context + renderer GPU/memory snapshot) and
+// write it to the game's home dir (the OBB dir on Android, next to qconsole.log and
+// saves) via the engine filesystem. MUST run BEFORE re.Shutdown, while the lost
+// device's bookkeeping is still live. msg receives the on-screen "returning to
+// menu" text with the saved location.
+static void CL_BuildDeviceLostCrashLog( char *msg, int msgSize ) {
+	static char report[4096];
+	const char *fileName = "voyager-gpucrash.txt";
+	int    n;
+
+	n = Com_sprintf( report, sizeof( report ),
+		"VoyagerSP -- GPU device-loss crash log\n"
+		"======================================\n"
+		"map            : %s\n"
+		"gave up after  : %d consecutive device losses (no recovery)\n\n",
+		( cl.mapname[0] ? cl.mapname : "(none)" ),
+		CL_DEVICE_LOST_MAX_STREAK );
+
+	// Renderer appends GPU name, limits, and how full every fixed buffer got --
+	// this is what tells a watchdog timeout apart from a fixed-region OOM.
+	n += vk_device_lost_report( report + n, sizeof( report ) - n );
+
+	n += Com_sprintf( report + n, sizeof( report ) - n,
+		"\nPlease send this file to the developer so the GPU can be supported.\n" );
+
+	// Mirror the whole report to the console/logcat too (adb logcat, tag VoyagerSP).
+	Com_Printf( "%s", report );
+
+	// Write next to qconsole.log/saves in the game home (OBB) dir via the engine FS.
+	FS_WriteFile( fileName, report, n );
+
+	Com_sprintf( msg, msgSize,
+		"The GPU was lost repeatedly on this level, so the game returned to the "
+		"main menu instead of freezing.\n\n"
+		"A crash log was saved to:\n%s/%s/%s",
+		Cvar_VariableString( "fs_homepath" ), FS_GetCurrentGameDir(), fileName );
+}
+
+static void CL_RecoverDeviceLost( void ) {
+	static qboolean recovering = qfalse;
+	char giveUpMsg[MAX_OSPATH + 256];
+	qboolean giveUp;
+
+	if ( recovering ) {
+		return; // the reload below pumps frames; never recurse
+	}
+	recovering = qtrue;
+
+	// A recovery that hasn't yet earned a healthy run counts toward the streak.
+	cl_deviceLostStreak++;
+	cl_deviceLostHealthy = 0;
+	giveUp = ( cl_deviceLostStreak >= CL_DEVICE_LOST_MAX_STREAK );
+
+	Com_Printf( S_COLOR_YELLOW "GPU device lost -- recreating Vulkan device (attempt %d/%d)...\n",
+		cl_deviceLostStreak, CL_DEVICE_LOST_MAX_STREAK );
+
+	// If this is the give-up attempt, gather + save the crash log NOW, before
+	// re.Shutdown wipes the lost device's accounting we want to report on.
+	giveUpMsg[0] = '\0';
+	if ( giveUp ) {
+		CL_BuildDeviceLostCrashLog( giveUpMsg, sizeof( giveUpMsg ) );
+	}
+
+	// Tear down the dead device+instance but keep the window (REF_KEEP_WINDOW ==
+	// qtrue, same code CL_Vid_Restart_f uses). Every wait/submit inside is now
+	// non-fatal on the lost device, so the teardown unwinds cleanly instead of
+	// cascading into a recursive fatal error. We rebuild the device unconditionally
+	// (even when giving up) so the main menu below has a live device to draw on.
+	if ( re.Shutdown ) {
+		re.Shutdown( qtrue );
+	}
+	cls.rendererStarted = qfalse;
+
+	// Recreate: re.BeginRegistration -> R_Init -> vk_initialize (fresh instance,
+	// device, swapchain, pipelines). vk_initialize() clears the device-lost flag.
+	CL_InitRenderer();
+	cls.rendererStarted = qtrue;
+	vk_clear_device_lost();
+
+	// Too many losses with no healthy run in between: reloading the map would just
+	// lose the device again. Bail to the main menu (device rebuilt above so it can
+	// draw) with the saved-log message rather than hang forever.
+	if ( giveUp ) {
+		cl_deviceLostStreak = 0;
+		cl_deviceLostHealthy = 0;
+		recovering = qfalse;
+		Com_Error( ERR_DROP, "%s", giveUpMsg );
+		return; // not reached: ERR_DROP long-jumps back to the main loop
+	}
+
+	// Reload the level so all SP media is re-registered against the new device.
+	// The map-transition autosave-at-level-entry guarantees a recent saves/auto.sav
+	// exactly in the situation that provokes the loss (a heavy transition).
+	if ( SP_IsActive() ) {
+		Cbuf_AddText( "load auto\n" );
+	}
+
+	recovering = qfalse;
+}
+
 void CL_Frame ( int msec ) {
 
 	if ( !com_cl_running->integer ) {
+		return;
+	}
+
+	// Recover a lost GPU device before doing anything that touches the renderer.
+	if ( vk_device_lost() ) {
+		CL_RecoverDeviceLost();
 		return;
 	}
 
@@ -3059,12 +3290,19 @@ void CL_Frame ( int msec ) {
 	if ( cls.cddialog ) {
 		// bring up the cd error dialog if needed
 		cls.cddialog = qfalse;
-		VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_NEED_CD );
+		if ( !SPUI_IsActive() ) VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_NEED_CD );  // SP has no CD check
+#ifdef USE_FLEXIBLE_DISPLAY
+		cls.syncUICursor = qtrue;
+#endif
 	} else	if ( clc.state == CA_DISCONNECTED && !( Key_GetCatcher( ) & KEYCATCH_UI )
-		&& !com_sv_running->integer && uivm ) {
+		&& !com_sv_running->integer && ( uivm || SPUI_IsActive() ) ) {
 		// if disconnected, bring up the menu
 		S_StopAllSounds();
-		VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_MAIN );
+		if ( SPUI_IsActive() ) SPUI_SetActiveMenu( "main" );
+		else VM_Call( uivm, UI_SET_ACTIVE_MENU, UIMENU_MAIN );
+#ifdef USE_FLEXIBLE_DISPLAY
+		cls.syncUICursor = qtrue;
+#endif
 	}
 
 	// if recording an avi, lock to a fixed fps
@@ -3166,6 +3404,10 @@ void CL_Frame ( int msec ) {
 
 	Con_RunConsole();
 
+	// A frame just rendered against a live device; count it toward "recovered" so
+	// an isolated device loss doesn't accumulate toward the give-up limit.
+	CL_NoteHealthyFrame();
+
 	cls.framecount++;
 }
 
@@ -3217,7 +3459,46 @@ void CL_ShutdownRef( void ) {
 		Sys_UnloadLibrary( rendererLib );
 		rendererLib = NULL;
 	}
+	// The module's code is gone: drop the resolved diagnostics so a frame that
+	// still asks for the device-loss flag cannot call unmapped code.
+	renderer_device_lost = NULL;
+	renderer_clear_device_lost = NULL;
+	renderer_device_lost_report = NULL;
 #endif
+}
+
+/*
+============
+CL_WindowResized
+============
+*/
+void CL_WindowResized( int width, int height ) {
+	cls.glconfig.vidWidth = width;
+	cls.glconfig.vidHeight = height;
+
+	//
+	// Scaling factors and offsets for SCR_AdjustFrom640()
+	//
+	cls.screenXScaleStretch = cls.glconfig.vidWidth * (1.0/640);
+	cls.screenYScaleStretch = cls.glconfig.vidHeight * (1.0/480);
+
+	if ( cls.glconfig.vidWidth * 480 > cls.glconfig.vidHeight * 640 ) {
+		cls.screenXScale = cls.screenXScaleStretch;
+		cls.screenYScale = cls.screenYScaleStretch;
+		// wide screen
+		cls.screenXBias = 0.5 * ( cls.glconfig.vidWidth - ( cls.glconfig.vidHeight * (640/(float)480) ) );
+		cls.screenXScale = cls.screenYScale;
+		// no narrow screen
+		cls.screenYBias = 0;
+	} else {
+		cls.screenXScale = cls.screenXScaleStretch;
+		cls.screenYScale = cls.screenYScaleStretch;
+		// narrow screen
+		cls.screenYBias = 0.5 * ( cls.glconfig.vidHeight - ( cls.glconfig.vidWidth * (480/(float)640) ) );
+		cls.screenYScale = cls.screenXScale;
+		// no wide screen
+		cls.screenXBias = 0;
+	}
 }
 
 /*
@@ -3237,8 +3518,27 @@ void CL_InitRenderer( void ) {
 #endif
 	cls.whiteShader = re.RegisterShader( "white" );
 	cls.consoleShader = re.RegisterShader( "console" );
+#ifdef __ANDROID__
+	{
+		void CL_TouchRegisterShaders( void );
+		CL_TouchRegisterShaders( );   // touch UI textures, registered at init (not mid-frame)
+	}
+#endif
 	g_console_field_width = cls.glconfig.vidWidth / SMALLCHAR_WIDTH - 2;
 	g_consoleField.widthInChars = g_console_field_width;
+
+#ifdef USE_FLEXIBLE_DISPLAY
+	// update latched value at vid_restart
+#ifdef __ANDROID__
+	/* Default to mode 4 (stretch) so the 2D menu fills the screen, and drop
+	   CVAR_LATCH so it applies immediately (no vid_restart / stale-config race). */
+	cl_flexibleDisplay = Cvar_Get ("cl_flexibleDisplay", "4", CVAR_ARCHIVE);
+#else
+	cl_flexibleDisplay = Cvar_Get ("cl_flexibleDisplay", "1", CVAR_ARCHIVE | CVAR_LATCH);
+#endif
+#endif
+
+	CL_WindowResized( cls.glconfig.vidWidth, cls.glconfig.vidHeight );
 }
 
 /*
@@ -3300,11 +3600,263 @@ int CL_ScaledMilliseconds(void) {
 	return Sys_Milliseconds()*com_timescale->value;
 }
 
+int CL_Ref_CIN_PlayCinematic( const char *arg, int x, int y, int w, int h, int systemBits ) {
+	return CIN_PlayCinematic( arg, x, y, w, h, systemBits, CIN_CLIENT );
+}
+
 /*
 ============
 CL_InitRef
 ============
 */
+// --- stubs for renderervk (Vulkan) refimport additions lilium lacks ---
+static void CL_Stub_SetGamma( unsigned char r[256], unsigned char g[256], unsigned char b[256] ) { (void)r;(void)g;(void)b; }
+// NOT a stub anymore: renderervk polls this to skip rendering while the app
+// is backgrounded. Always returning qfalse defeated the Android lifecycle
+// guard — the renderer kept touching a destroyed Vulkan surface on app
+// switch/screen-off (intermittent surface-lost ERR_FATAL).
+#ifdef __ANDROID__
+qboolean Sys_AndroidBackgrounded( void );   // sdl_input.c, set synchronously by the SDL event filter
+#endif
+static qboolean CL_IsMinimized( void ) {
+	cvar_t *m = Cvar_Get( "com_minimized", "0", 0 );
+#ifdef __ANDROID__
+	if ( Sys_AndroidBackgrounded() )
+		return qtrue;
+#endif
+	return ( m && m->integer ) ? qtrue : qfalse;
+}
+static void CL_Stub_CvarSetGroup( cvar_t *var, int group ) { (void)var;(void)group; }
+static int  CL_Stub_CvarCheckGroup( int group ) { (void)group; return 0; }
+static void CL_Stub_CvarResetGroup( int group, qboolean resetModified ) { (void)group;(void)resetModified; }
+static void CL_Stub_InitGamma( glconfig_t *config ) { (void)config; }
+static void CL_Stub_FreeAll( void ) { }
+static void CL_Stub_SetScaling( float factor, int cw, int ch ) { (void)factor;(void)cw;(void)ch; }
+static void CL_Stub_SetClipboardBitmap( const byte *bitmap, int size ) { (void)bitmap;(void)size; }
+static void CL_Stub_SaveJPG( const char *filename, int q, int w, int h, byte *buf, int pad ) { (void)filename;(void)q;(void)w;(void)h;(void)buf;(void)pad; }
+static size_t CL_Stub_SaveJPGToBuffer( byte *b, size_t bs, int q, int w, int h, byte *ib, int pad ) { (void)b;(void)bs;(void)q;(void)w;(void)h;(void)ib;(void)pad; return 0; }
+#ifdef USE_VULKAN
+// translate Quake3e's string-range Cvar_CheckRange to lilium's float-range one.
+//
+// Quake3e allows a NULL bound to mean "unbounded on that side": renderervk
+// registers r_flareCoeff ("0.1", NULL), r_ext_max_anisotropy ("1", NULL),
+// r_device ("-2", NULL), r_renderWidth ("96", NULL) and r_renderHeight
+// ("72", NULL). lilium's Cvar_CheckRange has no concept of an absent bound --
+// Cvar_Validate() clamps unconditionally against var->min and var->max -- so
+// passing 0 for a NULL bound (what this wrapper used to do) made every one of
+// those cvars fail the range check on first registration: r_flareCoeff's
+// default of 150 is > 0, so it was clamped to 0 ("out of range (max 0)"), and
+// the next check (the renderer restart re-registers and re-runs
+// Cvar_CheckRange -> Cvar_Set) then found 0 < its real minimum and pushed it to
+// 0.1 ("out of range (min 0.100000)"). +/-FLT_MAX is the faithful encoding of
+// Quake3e's open-ended bound: no finite value a user can type is clamped, and
+// the only way to reach the warning branch with the sentinel is a non-finite
+// value, which Q_isanumber() rejects for all practical inputs.
+static void CL_VK_CvarCheckRange( cvar_t *cv, const char *minVal, const char *maxVal, int type ) {
+	// type is Quake3e's cvarValidator_t: 0 = CV_NONE, 1 = CV_FLOAT,
+	// 2 = CV_INTEGER, 3 = CV_FSPATH (renderervk/tr_local.h:82).
+	// CV_NONE means "no validation"; encode it as the widest float range
+	// rather than leaving the cvar unvalidated (the engine has no un-validate
+	// call, and no renderervk caller uses it today).
+	Cvar_CheckRange( cv,
+		minVal ? atof( minVal ) : -FLT_MAX,
+		maxVal ? atof( maxVal ) :  FLT_MAX,
+		type == 2 );
+}
+#endif
+#ifdef USE_VULKAN
+void  VKimp_Init( glconfig_t *config );
+void  VKimp_Shutdown( qboolean unloadDLL );
+// The window/surface layer runs in the client; hand it the import table it needs
+// (the client's table is local to CL_InitRef, see sdl_glimp.c's VKimp_SetImports).
+void  VKimp_SetImports( const refimport_t *imp );
+void *VK_GetInstanceProcAddr( VkInstance instance, const char *name );
+qboolean VK_CreateSurface( VkInstance instance, VkSurfaceKHR *surface );
+#endif
+
+// SMP / render-thread support (r_smp), implemented in sdl/sdl_glimp.c
+qboolean GLimp_SpawnRenderThread( void (*function)( void ) );
+void *GLimp_RendererSleep( void );
+void GLimp_FrontEndSleep( void );
+void GLimp_WakeRenderer( void *data );
+void GLimp_ShutdownRenderThread( void );
+
+// ---------------------------------------------------------------------------
+// Renderer module discovery (Phase 2)
+//
+// The renderer is dlopen()ed exactly once, in CL_InitRef(), before any UI
+// exists. There is therefore no live renderer switch: `cl_renderer` is a
+// next-launch choice, exactly as in the author's EF2 port. The client publishes
+// which modules are actually installed in `cl_rendererModules` (space
+// separated, ROM) so the UI can show the Renderer row only when there is a
+// real choice, and `setrenderer <name>` is the single write path used by both
+// the video menu and the first-run picker.
+//
+// Keep this table in sync with the module targets in src/CMakeLists.txt.
+// ---------------------------------------------------------------------------
+#ifdef USE_RENDERER_DLOPEN
+static const char *const cl_rendererBackends[] = { "vulkan", "gles3", NULL };
+
+static void CL_RendererModuleFileName( const char *backend, char *out, size_t outSize ) {
+#ifdef __ANDROID__
+	// APK native libraries are named lib<name>.so and opening that bare name is
+	// what the Android dynamic linker resolves in the app's library directory.
+	Com_sprintf( out, outSize, "librenderer_%s.so", backend );
+#else
+	// Release/renderer_<name>.so beside the executable.
+	Com_sprintf( out, outSize, "renderer_%s.so", backend );
+#endif
+}
+
+static qboolean CL_RendererBackendKnown( const char *backend ) {
+	int i;
+
+	for ( i = 0; cl_rendererBackends[i]; i++ ) {
+		if ( !Q_stricmp( cl_rendererBackends[i], backend ) )
+			return qtrue;
+	}
+	return qfalse;
+}
+
+// Is a module installed? Probing is a dlopen+dlclose, not a stat(), because on
+// Android the APK's native library directory is not reachable through
+// Sys_BinaryPath() (it is empty there). A module that exists but cannot be
+// resolved counts as unavailable: that is a broken install, and picking it
+// would only reach the same ERR_FATAL the loader would produce.
+static qboolean CL_RendererModuleLoadable( const char *backend ) {
+	char name[MAX_OSPATH];
+	void *h;
+
+	CL_RendererModuleFileName( backend, name, sizeof( name ) );
+
+	h = Sys_LoadDll( name, qtrue );
+	if ( !h )
+		return qfalse;
+
+	Sys_UnloadLibrary( h );
+	return qtrue;
+}
+
+// "Ready" is a different question from "installed". A module may build and load
+// while its backend is still incomplete; it says so by exporting
+// renderer_backend_ready() == 0 (the Vulkan module returns 1). Only ready
+// modules are offered in the UI -- an incomplete one would load, return NULL
+// from GetRefAPI and silently fall back to Vulkan, which is fine for a
+// developer using `setrenderer` but wrong for a menu row.
+static qboolean CL_RendererModuleReady( const char *backend ) {
+	char name[MAX_OSPATH];
+	void *h;
+	int ( *ready )( void );
+	qboolean result;
+
+	CL_RendererModuleFileName( backend, name, sizeof( name ) );
+
+	h = Sys_LoadDll( name, qtrue );
+	if ( !h )
+		return qfalse;
+
+	ready = (int (*)(void))Sys_LoadFunction( h, "renderer_backend_ready" );
+	result = ( ready && !ready() ) ? qfalse : qtrue;
+
+	Sys_UnloadLibrary( h );
+	return result;
+}
+
+// Fill cl_rendererModules with every backend that is installed AND whose
+// backend is ready. The currently selected backend is always included (it is
+// already loaded and initialized).
+static void CL_PublishRendererModules( void ) {
+	char list[128];
+	int i;
+
+	list[0] = '\0';
+	for ( i = 0; cl_rendererBackends[i]; i++ ) {
+		if ( Q_stricmp( cl_rendererBackends[i], cl_renderer->string ) &&
+		     !CL_RendererModuleReady( cl_rendererBackends[i] ) )
+			continue;
+		if ( list[0] )
+			Q_strcat( list, sizeof( list ), " " );
+		Q_strcat( list, sizeof( list ), cl_rendererBackends[i] );
+	}
+
+	Cvar_Set( "cl_rendererModules", list );
+	Com_Printf( "Renderer modules available: %s\n", list[0] ? list : "(none)" );
+}
+
+/*
+============
+CL_SetRenderer_f
+
+`setrenderer <vulkan|gles3>` -- the one write path for the Renderer row and the
+console. Stores the choice for the NEXT start:
+  * Cvar_Set() is this engine's forced form (Cvar_Set2 with force=qtrue), which
+    bypasses the CVAR_LATCH branch: no latchedString is created, so no menu
+    auto-apply and no vid_restart can turn this into a live switch. A
+    vid_restart would just re-load the module that is already resident.
+  * The config is written immediately: the app is normally swiped away, not
+    quit, so a saved-at-exit cvar would be lost.
+============
+*/
+static void CL_SetRenderer_f( void ) {
+	const char *want;
+
+	if ( Cmd_Argc() != 2 ) {
+		Com_Printf( "Usage: setrenderer <name>   (available: %s)\n",
+			Cvar_VariableString( "cl_rendererModules" ) );
+		return;
+	}
+
+	want = Cmd_Argv( 1 );
+
+	if ( !CL_RendererBackendKnown( want ) || !CL_RendererModuleLoadable( want ) ) {
+		Com_Printf( "%s is not an available renderer (available: %s)\n",
+			want, Cvar_VariableString( "cl_rendererModules" ) );
+		return;
+	}
+
+	if ( !CL_RendererModuleReady( want ) ) {
+		Com_Printf( "NOTE: the %s module is installed but its backend is not ready;\n"
+			"      the game will fall back to \"%s\" at the next start.\n",
+			want, cl_renderer ? cl_renderer->resetString : "vulkan" );
+	}
+
+	if ( !Q_stricmp( Cvar_VariableString( "cl_renderer" ), want ) ) {
+		Com_Printf( "Renderer is already %s.\n", want );
+		return;
+	}
+
+	Cvar_Set( "cl_renderer", want );
+	Com_WriteConfigToFile( Q3CONFIG_CFG );
+	Com_Printf( "Renderer set to %s -- it takes effect the next time the game starts.\n", want );
+}
+#endif // USE_RENDERER_DLOPEN
+
+
+#ifdef USE_RENDERER_DLOPEN
+// Load one renderer module and resolve its GetRefAPI. On any failure the
+// library handle is released again, so a refused fallback attempt does not
+// leave a half-open module behind.
+static qboolean CL_LoadRendererModule( const char *backend, char *dllName, size_t dllNameSize,
+	GetRefAPI_t *outAPI )
+{
+	Com_sprintf( dllName, dllNameSize, RENDERER_MODULE_NAME "%s" RENDERER_MODULE_EXT, backend );
+
+	rendererLib = Sys_LoadDll( dllName, qtrue );
+	if ( !rendererLib )
+		return qfalse;
+
+	*outAPI = (GetRefAPI_t)Sys_LoadFunction( rendererLib, "GetRefAPI" );
+	if ( !*outAPI ) {
+		Com_Printf( "Can't load symbol GetRefAPI: '%s'\n", Sys_LibraryError() );
+		Sys_UnloadLibrary( rendererLib );
+		rendererLib = NULL;
+		return qfalse;
+	}
+
+	return qtrue;
+}
+#endif // USE_RENDERER_DLOPEN
+
 void CL_InitRef( void ) {
 	refimport_t	ri;
 	refexport_t	*ret;
@@ -3315,31 +3867,50 @@ void CL_InitRef( void ) {
 
 	Com_Printf( "----- Initializing Renderer ----\n" );
 
+	// Every import slot the renderer may call is filled below; zero first so a
+	// slot this client does not implement reads as NULL instead of stack
+	// garbage (EF2's CL_InitRef does the same).
+	Com_Memset( &ri, 0, sizeof( ri ) );
+
 #ifdef USE_RENDERER_DLOPEN
-	cl_renderer = Cvar_Get("cl_renderer", "opengl1", CVAR_ARCHIVE | CVAR_LATCH);
+	// Load the selected renderer module. This happens once per renderer start,
+	// before any UI exists, which is why switching renderers is a next-launch
+	// choice: vid_restart re-enters this function and reloads the same module.
+	// "vulkan" is the compiled default (EF2's EF2_DEFAULT_RENDERER is the same
+	// value); the fallbacks below only rescue a bad latched cvar.
+	cl_renderer = Cvar_Get("cl_renderer", "vulkan", CVAR_ARCHIVE | CVAR_LATCH);
 
-	Com_sprintf(dllName, sizeof(dllName), RENDERER_PREFIX "%s_" ARCH_STRING DLL_EXT, cl_renderer->string);
+	// useSystemLib = qtrue: on Android the module is found by its bare
+	// "librenderer_<name>.so" name (the linker searches the app's native library
+	// directory); on Linux the bare name fails and Sys_LoadDll falls through to
+	// Sys_BinaryPath() and fs_basepath, which is where Release/ lives.
+	if ( !CL_LoadRendererModule( cl_renderer->string, dllName, sizeof( dllName ), &GetRefAPI ) ) {
+		Com_Printf( "failed:\n\"%s\"\n", Sys_LibraryError() );
 
-	if(!(rendererLib = Sys_LoadDll(dllName, qfalse)) && strcmp(cl_renderer->string, cl_renderer->resetString))
-	{
-		Com_Printf("failed:\n\"%s\"\n", Sys_LibraryError());
-		Cvar_ForceReset("cl_renderer");
+		if ( !strcmp( cl_renderer->string, cl_renderer->resetString ) )
+			Com_Error( ERR_FATAL, "Failed to load renderer \"%s\"", dllName );
 
-		Com_sprintf(dllName, sizeof(dllName), RENDERER_PREFIX "opengl1_" ARCH_STRING DLL_EXT);
-		rendererLib = Sys_LoadDll(dllName, qfalse);
+		// Installed config names a module that is not there: fall back to the
+		// compiled default, exactly as EF2's CL_InitRef does.
+		Cvar_ForceReset( "cl_renderer" );
+		if ( !CL_LoadRendererModule( cl_renderer->resetString, dllName, sizeof( dllName ), &GetRefAPI ) )
+			Com_Error( ERR_FATAL, "Failed to load renderer \"%s\"", dllName );
 	}
 
-	if(!rendererLib)
-	{
-		Com_Printf("failed:\n\"%s\"\n", Sys_LibraryError());
-		Com_Error(ERR_FATAL, "Failed to load renderer");
-	}
+	// Optional renderer diagnostics (not part of refexport_t): GPU device-loss
+	// recovery is driven from the renderer's own flag. NULL is fine -- a
+	// renderer that does not export them never reports a lost device.
+	renderer_device_lost = (qboolean (*)(void))Sys_LoadFunction( rendererLib, "vk_device_lost" );
+	renderer_clear_device_lost = (void (*)(void))Sys_LoadFunction( rendererLib, "vk_clear_device_lost" );
+	renderer_device_lost_report = (int (*)(char *, int))Sys_LoadFunction( rendererLib, "vk_device_lost_report" );
 
-	GetRefAPI = Sys_LoadFunction(rendererLib, "GetRefAPI");
-	if(!GetRefAPI)
-	{
-		Com_Error(ERR_FATAL, "Can't load symbol GetRefAPI: '%s'",  Sys_LibraryError());
-	}
+#else
+	// Static build: the one renderer that was linked in is the only choice.
+	Cvar_Get( "cl_rendererModules", "vulkan", CVAR_ROM );
+	Cvar_Get( "cl_rendererLoaded", "vulkan", CVAR_ROM );
+	// cl_renderer is not registered in a static build (it has no meaning), but
+	// the UI reads it; publish the compiled-in value.
+	Cvar_Get( "cl_renderer", "vulkan", CVAR_ARCHIVE );
 #endif
 
 	ri.Cmd_AddCommand = Cmd_AddCommand;
@@ -3373,14 +3944,18 @@ void CL_InitRef( void ) {
 	ri.Cvar_Get = Cvar_Get;
 	ri.Cvar_Set = Cvar_Set;
 	ri.Cvar_SetValue = Cvar_SetValue;
+#ifdef USE_VULKAN
+	ri.Cvar_CheckRange = CL_VK_CvarCheckRange;
+#else
 	ri.Cvar_CheckRange = Cvar_CheckRange;
+#endif
 	ri.Cvar_SetDescription = Cvar_SetDescription;
 	ri.Cvar_VariableIntegerValue = Cvar_VariableIntegerValue;
 
 	// cinematic stuff
 
 	ri.CIN_UploadCinematic = CIN_UploadCinematic;
-	ri.CIN_PlayCinematic = CIN_PlayCinematic;
+	ri.CIN_PlayCinematic = CL_Ref_CIN_PlayCinematic;
 	ri.CIN_RunCinematic = CIN_RunCinematic;
   
 	ri.CL_WriteAVIVideoFrame = CL_WriteAVIVideoFrame;
@@ -3396,7 +3971,98 @@ void CL_InitRef( void ) {
 	ri.Sys_GLimpInit = Sys_GLimpInit;
 	ri.Sys_LowPhysicalMemory = Sys_LowPhysicalMemory;
 
-	ret = GetRefAPI( REF_API_VERSION, &ri );
+	// renderervk (Vulkan) additions
+	ri.GLimp_SetGamma = CL_Stub_SetGamma;
+	ri.FreeAll = CL_Stub_FreeAll;
+	ri.CL_IsMinimized = CL_IsMinimized;
+	ri.Cvar_SetGroup = CL_Stub_CvarSetGroup;
+	ri.Cvar_CheckGroup = CL_Stub_CvarCheckGroup;
+	ri.Cvar_ResetGroup = CL_Stub_CvarResetGroup;
+	ri.Cvar_VariableString = (const char *(*)(const char *))Cvar_VariableString;
+	ri.Cvar_VariableStringBuffer = Cvar_VariableStringBuffer;
+	ri.Com_RealTime = Com_RealTime;
+	ri.GLimp_InitGamma = CL_Stub_InitGamma;
+	ri.CL_SetScaling = CL_Stub_SetScaling;
+	ri.Sys_SetClipboardBitmap = CL_Stub_SetClipboardBitmap;
+	ri.CL_SaveJPG = CL_Stub_SaveJPG;
+	ri.CL_SaveJPGToBuffer = CL_Stub_SaveJPGToBuffer;
+#ifdef USE_VULKAN
+	ri.VKimp_Init = VKimp_Init;
+	ri.VKimp_Shutdown = VKimp_Shutdown;
+	ri.VK_GetInstanceProcAddr = VK_GetInstanceProcAddr;
+	ri.VK_CreateSurface = VK_CreateSurface;
+#endif
+
+	// SMP / render-thread support (r_smp)
+	ri.GLimp_SpawnRenderThread = GLimp_SpawnRenderThread;
+	ri.GLimp_RendererSleep = GLimp_RendererSleep;
+	ri.GLimp_FrontEndSleep = GLimp_FrontEndSleep;
+	ri.GLimp_WakeRenderer = GLimp_WakeRenderer;
+	ri.GLimp_ShutdownRenderThread = GLimp_ShutdownRenderThread;
+
+#ifdef USE_VULKAN
+	// Before the renderer can call ri.VKimp_Init -> the client-side window layer.
+	VKimp_SetImports( &ri );
+#endif
+
+	ret = NULL;
+	for ( ;; ) {
+		ret = GetRefAPI( REF_API_VERSION, &ri );
+#ifdef USE_FLEXIBLE_DISPLAY
+		if ( ret ) {
+			re = *ret;
+		} else {
+			// support older renderer API without re.ResizeWindow
+			ret = GetRefAPI( 8, &ri );
+			if ( ret ) {
+				memset( &re, 0, sizeof( re ) );
+				memcpy( &re, ret, sizeof( *ret ) - sizeof( void * ) );
+			}
+		}
+#endif
+		if ( ret )
+			break;
+
+#ifdef USE_RENDERER_DLOPEN
+		// The module loaded, exported GetRefAPI, but refused to initialise
+		// (e.g. an incomplete gles3 backend). Treat that as a failed load:
+		// fall back to the compiled default once and only then fail. This is
+		// what keeps a half-built renderer module from reaching the frame loop.
+		if ( !strcmp( cl_renderer->string, cl_renderer->resetString ) )
+			break;	// fall through to the fatal "Couldn't initialize refresh"
+
+		Com_Printf( "Renderer \"%s\" refused to initialize; falling back to \"%s\".\n",
+			cl_renderer->string, cl_renderer->resetString );
+
+		Sys_UnloadLibrary( rendererLib );
+		rendererLib = NULL;
+		renderer_device_lost = NULL;
+		renderer_clear_device_lost = NULL;
+		renderer_device_lost_report = NULL;
+
+		Cvar_ForceReset( "cl_renderer" );
+		if ( !CL_LoadRendererModule( cl_renderer->resetString, dllName, sizeof( dllName ), &GetRefAPI ) )
+			break;	// fatal below
+		renderer_device_lost = (qboolean (*)(void))Sys_LoadFunction( rendererLib, "vk_device_lost" );
+		renderer_clear_device_lost = (void (*)(void))Sys_LoadFunction( rendererLib, "vk_clear_device_lost" );
+		renderer_device_lost_report = (int (*)(char *, int))Sys_LoadFunction( rendererLib, "vk_device_lost_report" );
+#else
+		// Static renderer: there is no other module to fall back to.
+		break;
+#endif
+	}
+
+#ifdef USE_RENDERER_DLOPEN
+	// Informational, read-only: which backends this installation ships, and
+	// which one is actually resident right now. The SP UI shows its Renderer row
+	// only when cl_rendererModules lists more than one, and draws its "restart
+	// to apply" note when cl_renderer differs from cl_rendererLoaded.
+	Cvar_Get( "cl_rendererModules", "", CVAR_ROM );
+	CL_PublishRendererModules();
+
+	Cvar_Get( "cl_rendererLoaded", "", CVAR_ROM );
+	Cvar_Set( "cl_rendererLoaded", cl_renderer->string );
+#endif
 
 #if defined __USEA3D && defined __A3D_GEOM
 	hA3Dg_ExportRenderGeom (ret);
@@ -3408,7 +4074,9 @@ void CL_InitRef( void ) {
 		Com_Error (ERR_FATAL, "Couldn't initialize refresh" );
 	}
 
+#ifndef USE_FLEXIBLE_DISPLAY
 	re = *ret;
+#endif
 
 	// unpause so the cgame definitely gets a snapshot and renders a frame
 	Cvar_Set( "cl_paused", "0" );
@@ -3595,6 +4263,72 @@ void CL_Sayto_f( void ) {
 	CL_AddReliableCommand(va("tell %i \"%s\"", clientNum, p ), qfalse);
 }
 
+#ifdef USE_FLEXIBLE_DISPLAY
+/*
+=================
+CL_PrintViewMode
+=================
+*/
+static void CL_PrintViewMode( void ) {
+	switch ( cl_viewmode->integer ) {
+		case 1:
+			Com_Printf( "View-mode set to original 4:3 view/HUD\n" );
+			break;
+		case 2:
+			Com_Printf( "View-mode set to expanded view and 4:3 HUD\n" );
+			break;
+		case 3:
+			Com_Printf( "View-mode set to expanded view/HUD\n" );
+			break;
+		case 4:
+			Com_Printf( "View-mode set to expanded view and stretched HUD\n" );
+			break;
+		case 5:
+			// 640x480 video mode in fullscreen on a widescreen monitor is
+			// usually stretched to fill the whole screen.
+			Com_Printf( "View-mode set to original stretched view/HUD\n" );
+			break;
+		case 6:
+			Com_Printf( "View-mode set to original widescreen view/HUD\n" );
+			break;
+		default:
+			break;
+	}
+}
+
+/*
+=================
+CL_FlexUp_f
+=================
+*/
+static void CL_FlexUp_f (void) {
+	if ( cl_flexibleDisplay->integer && cl_viewsize->integer >= 100 ) {
+		if ( cl_viewmode->integer >= 6 ) {
+			return;
+		}
+
+		Cvar_Set(cl_viewmode->name, va("%i",(int)(cl_viewmode->integer+1)));
+		CL_PrintViewMode();
+	} else {
+		Cvar_Set("cg_viewsize", va("%i",(int)(cl_viewsize->integer+10)));
+	}
+}
+
+/*
+=================
+CL_FlexDown_f
+=================
+*/
+static void CL_FlexDown_f (void) {
+	if ( cl_flexibleDisplay->integer && cl_viewmode->integer > 1 ) {
+		Cvar_Set(cl_viewmode->name, va("%i",(int)(cl_viewmode->integer-1)));
+		CL_PrintViewMode();
+	} else {
+		Cvar_Set("cg_viewsize", va("%i",(int)(cl_viewsize->integer-10)));
+	}
+}
+#endif
+
 /*
 ====================
 CL_Init
@@ -3707,6 +4441,8 @@ void CL_Init( void ) {
 	j_side =         Cvar_Get ("j_side",         "0.25", CVAR_ARCHIVE);
 	j_up =           Cvar_Get ("j_up",           "0", CVAR_ARCHIVE);
 
+	gp_lookSens =    Cvar_Get ("gp_lookSens",    "1.0", CVAR_ARCHIVE);
+
 	j_pitch_axis =   Cvar_Get ("j_pitch_axis",   "3", CVAR_ARCHIVE);
 	j_yaw_axis =     Cvar_Get ("j_yaw_axis",     "2", CVAR_ARCHIVE);
 	j_forward_axis = Cvar_Get ("j_forward_axis", "1", CVAR_ARCHIVE);
@@ -3771,16 +4507,32 @@ void CL_Init( void ) {
 	cl_voipVADThreshold = Cvar_Get ("cl_voipVADThreshold", "0.25", CVAR_ARCHIVE);
 	cl_voipShowMeter = Cvar_Get ("cl_voipShowMeter", "1", CVAR_ARCHIVE);
 
-	cl_voip = Cvar_Get ("cl_voip", "1", CVAR_ARCHIVE);
+	cl_voip = Cvar_Get ("cl_voip", "0", CVAR_ARCHIVE);
 	Cvar_CheckRange( cl_voip, 0, 1, qtrue );
 	cl_voipProtocol = Cvar_Get ("cl_voipProtocol", cl_voip->integer ? "opus" : "", CVAR_USERINFO | CVAR_ROM);
 #endif
 
 
 	// cgame might not be initialized before menu is used
+#ifdef USE_FLEXIBLE_DISPLAY
+	cl_viewsize = Cvar_Get ("cg_viewsize", "100", CVAR_ARCHIVE );
+#else
 	Cvar_Get ("cg_viewsize", "100", CVAR_ARCHIVE );
+#endif
 	// Make sure cg_stereoSeparation is zero as that variable is deprecated and should not be used anymore.
 	Cvar_Get ("cg_stereoSeparation", "0", CVAR_ROM);
+
+#ifdef USE_FLEXIBLE_DISPLAY
+#ifdef __ANDROID__
+	/* Default to mode 4 (stretch) so the 2D menu fills the screen, and drop
+	   CVAR_LATCH so it applies immediately (no vid_restart / stale-config race). */
+	cl_flexibleDisplay = Cvar_Get ("cl_flexibleDisplay", "4", CVAR_ARCHIVE);
+#else
+	cl_flexibleDisplay = Cvar_Get ("cl_flexibleDisplay", "1", CVAR_ARCHIVE | CVAR_LATCH);
+#endif
+	cl_viewmode = cl_flexibleDisplay;
+	Cvar_CheckRange( cl_flexibleDisplay, 0, 6, qtrue );
+#endif
 
 	//
 	// register our commands
@@ -3790,11 +4542,18 @@ void CL_Init( void ) {
 	Cmd_AddCommand ("clientinfo", CL_Clientinfo_f);
 	Cmd_AddCommand ("snd_restart", CL_Snd_Restart_f);
 	Cmd_AddCommand ("vid_restart", CL_Vid_Restart_f);
+#ifdef USE_RENDERER_DLOPEN
+	Cmd_AddCommand ("setrenderer", CL_SetRenderer_f);	// next-launch renderer choice (Renderer row in the video menu)
+#endif
 	Cmd_AddCommand ("disconnect", CL_Disconnect_f);
 	Cmd_AddCommand ("record", CL_Record_f);
 	Cmd_AddCommand ("demo", CL_PlayDemo_f);
 	Cmd_SetCommandCompletionFunc( "demo", CL_CompleteDemoName );
 	Cmd_AddCommand ("cinematic", CL_PlayCinematic_f);
+	// EF1 SP 1:1: retail registers a separate "inGameCinematic" command that ICARUS
+	// scripts use for mission FMVs via SET_VIDEO_PLAY ->
+	// SendConsoleCommand("inGameCinematic <name>"). Without it mission .bik never play.
+	Cmd_AddCommand ("inGameCinematic", CL_PlayInGameCinematic_f);
 	Cmd_AddCommand ("stoprecord", CL_StopRecord_f);
 	Cmd_AddCommand ("connect", CL_Connect_f);
 	Cmd_AddCommand ("reconnect", CL_Reconnect_f);
@@ -3814,6 +4573,11 @@ void CL_Init( void ) {
 		Cmd_AddCommand ("sayto", CL_Sayto_f );
 		Cmd_SetCommandCompletionFunc( "sayto", CL_CompletePlayerName );
 	}
+#ifdef USE_FLEXIBLE_DISPLAY
+	Cmd_AddCommand ("flexup", CL_FlexUp_f );
+	Cmd_AddCommand ("flexdown", CL_FlexDown_f );
+#endif
+
 	CL_InitRef();
 
 	SCR_Init ();
@@ -3827,6 +4591,11 @@ void CL_Init( void ) {
 	CL_UpdateGUID( NULL, 0 );
 
 	Com_Printf( "----- Client Initialization Complete -----\n" );
+
+	{
+		extern void SP_RegisterCommands( void );
+		SP_RegisterCommands();   // adds the 'spmap <map>' single-player command
+	}
 }
 
 
@@ -4815,7 +5584,10 @@ CL_CDKeyValidate
 =================
 */
 qboolean CL_CDKeyValidate( const char *key, const char *checksum ) {
-#ifdef STANDALONE
+#if defined(STANDALONE) || defined(ELITEFORCE)
+	// Elite Force Holomatch is ~25 years old with no key servers; accept any key
+	// so the retail ui.qvm never shows the CD-key entry screen.
+	(void)key; (void)checksum;
 	return qtrue;
 #else
 	char	ch;

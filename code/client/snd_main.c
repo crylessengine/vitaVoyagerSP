@@ -89,6 +89,23 @@ void S_StartSound( vec3_t origin, int entnum, int entchannel, sfxHandle_t sfx )
 
 /*
 =================
+S_StartSoundVolume
+
+Start a sound at an explicit volume (0-255 full-scale). Falls back to a normal
+full-volume start if the backend has no volume variant (e.g. OpenAL).
+=================
+*/
+void S_StartSoundVolume( vec3_t origin, int entnum, int entchannel, sfxHandle_t sfx, int volume )
+{
+	if( si.StartSoundVolume ) {
+		si.StartSoundVolume( origin, entnum, entchannel, sfx, volume );
+	} else if( si.StartSound ) {
+		si.StartSound( origin, entnum, entchannel, sfx );
+	}
+}
+
+/*
+=================
 S_StartLocalSound
 =================
 */
@@ -478,6 +495,9 @@ void S_Init( void )
 
 	s_volume = Cvar_Get( "s_volume", "0.8", CVAR_ARCHIVE );
 	s_musicVolume = Cvar_Get( "s_musicvolume", "0.25", CVAR_ARCHIVE );
+	// Sound menu "Voice Volume" slider writes s_volumeVoice (ui_sound.cpp:50). The retail engine registers
+	// it. Without this the slider wrote an orphan cvar nothing read.
+	Cvar_Get( "s_volumeVoice", "1", CVAR_ARCHIVE );
 	s_muted = Cvar_Get("s_muted", "0", CVAR_ROM);
 	s_doppler = Cvar_Get( "s_doppler", "1", CVAR_ARCHIVE );
 	s_backend = Cvar_Get( "s_backend", "", CVAR_ROM );
@@ -496,14 +516,20 @@ void S_Init( void )
 		Cmd_AddCommand( "stopmusic", S_StopMusic_f );
 		Cmd_AddCommand( "s_list", S_SoundList );
 		Cmd_AddCommand( "s_stop", S_StopAllSounds );
+		// The retail engine registers "stopsound" -> S_StopAllSounds. The closing-credits
+		// menu issues "stopsound" (ui_credits.cpp:4351) to kill lingering level sounds; without this the
+		// command was dropped and audio bled under the credits music.
+		Cmd_AddCommand( "stopsound", S_StopAllSounds );
 		Cmd_AddCommand( "s_info", S_SoundInfo );
 
-		cv = Cvar_Get( "s_useOpenAL", "1", CVAR_ARCHIVE | CVAR_LATCH );
+		cv = Cvar_Get( "s_useOpenAL", "0", CVAR_ARCHIVE | CVAR_LATCH );
+#ifndef __PSP2__	// no OpenAL backend on Vita (base DMA mixer + psp2_snd.c)
 		if( cv->integer ) {
 			//OpenAL
 			started = S_AL_Init( &si );
 			Cvar_Set( "s_backend", "OpenAL" );
 		}
+#endif
 
 		if( !started ) {
 			started = S_Base_Init( &si );

@@ -43,11 +43,14 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
   #define CINEMATICS_LOGO		"foologo.roq"
   #define CINEMATICS_INTRO		"intro.roq"
 //  #define LEGACY_PROTOCOL	// You probably don't need this for your standalone game
+//  #define QVM_STRNCPY_OVERLAP	// You probably don't need this for your standalone game
+//  #define PROTOCOL_HANDLER		"foobar"
+//  #define USE_FLEXIBLE_DISPLAY
 #elif defined ELITEFORCE
-  #define PRODUCT_NAME				"Lilium Voyager HM"
+  #define PRODUCT_NAME				"Lilium Voyager SP"
   #define BASEGAME					"baseEF"
-  #define CLIENT_WINDOW_TITLE		"Lilium Voyager Holomatch"
-  #define CLIENT_WINDOW_MIN_TITLE	"liliumvoy"
+  #define CLIENT_WINDOW_TITLE		"Lilium Voyager SP"
+  #define CLIENT_WINDOW_MIN_TITLE	"liliumvoysp"
 
   // GNU/Linux: $HOME/.local/share/homepath-name (lower case and spaces replaced with hyphens)
   // MacOS: $HOME/Library/Application Support/Homepath Name
@@ -58,27 +61,39 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
   //#define STEAMPATH_APPID			"2200"
   //#define GOGPATH_ID				"1441704920"
   #define GAMENAME_FOR_MASTER		"EliteForce"
-  //#define CINEMATICS_LOGO		"eflogo.bik"
+  // EF1 SP 1:1 boot: the real engine (retail Com_Init tail) does
+  //   if (!Com_AddStartupCommands()) Cbuf "cinematic eflogo"
+  // i.e. it plays video/eflogo.bik at the END of Com_Init, BEFORE any menu draws.
+  // Defining CINEMATICS_LOGO makes lilium's identical boot block do the same, so the
+  // EF logo plays first instead of the HM (Holomatch ui.qvm) menu logo. CINEMATICS_INTRO
+  // is left undefined to match retail (boot = eflogo only; intro.bik is New-Game).
+  #define CINEMATICS_LOGO		"eflogo.bik"
   //#define CINEMATICS_INTRO		"intro.bik"
   #define LEGACY_PROTOCOL
+  #define PROTOCOL_HANDLER		"stvef"
+  #define USE_FLEXIBLE_DISPLAY
 #else
-  #define PRODUCT_NAME				"ioq3"
+  #define PRODUCT_NAME				"Lilium Arena"
   #define BASEGAME					"baseq3"
-  #define CLIENT_WINDOW_TITLE		"ioquake3"
-  #define CLIENT_WINDOW_MIN_TITLE	"ioq3"
+  #define CLIENT_WINDOW_TITLE		"Lilium Arena"
+  #define CLIENT_WINDOW_MIN_TITLE	"Lilium Arena"
 
   // GNU/Linux: $HOME/.local/share/homepath-name (lower case and spaces replaced with hyphens)
   // MacOS: $HOME/Library/Application Support/Homepath Name
   // Windows: %APPDATA%\Homepath Name
-  #define HOMEPATH_NAME				"Lilium Quake3"
+  #define HOMEPATH_NAME				"Lilium Arena"
 
   #define STEAMPATH_NAME			"Quake 3 Arena"
   #define STEAMPATH_APPID			"2200"
   #define GOGPATH_ID				"1441704920"
+  #define MSSTORE_PATH				"Quake 3"
   #define GAMENAME_FOR_MASTER		"Quake3Arena"
   #define CINEMATICS_LOGO		"idlogo.RoQ"
   #define CINEMATICS_INTRO		"intro.RoQ"
   #define LEGACY_PROTOCOL
+  #define QVM_STRNCPY_OVERLAP
+  #define PROTOCOL_HANDLER		"quake3"
+  #define USE_FLEXIBLE_DISPLAY
 #endif
 
 // Heartbeat for dpmaster protocol. You shouldn't change this unless you know what you're doing
@@ -98,15 +113,15 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #ifndef RENDERER_PREFIX
   #ifdef ELITEFORCE
-    #define RENDERER_PREFIX "liliumvoyhm_renderer_"
+    #define RENDERER_PREFIX "lilium-voyager-renderer-"
   #else
-    #define RENDERER_PREFIX "renderer_"
+    #define RENDERER_PREFIX "lilium-arena-renderer-"
   #endif
 #endif
 
 #ifndef PRODUCT_VERSION
   #ifdef ELITEFORCE
-    #define PRODUCT_VERSION "1.39"
+    #define PRODUCT_VERSION "1.40"
   #else
     #define PRODUCT_VERSION "1.36"
   #endif
@@ -240,6 +255,16 @@ typedef int intptr_t;
 typedef unsigned char 		byte;
 
 typedef enum {qfalse, qtrue}	qboolean;
+
+// 4-byte color, accessible as bytes or a packed word (Quake3e renderervk type).
+#ifndef COLOR4UB_T_DEFINED
+#define COLOR4UB_T_DEFINED
+#ifdef __PSP2__
+typedef byte color4ub_t[4];   // vitaVoyager renderergl1 indexes it as an array
+#else
+typedef union { byte rgba[4]; unsigned int u32; } color4ub_t;
+#endif
+#endif
 
 typedef union {
 	float f;
@@ -393,6 +418,10 @@ void *Hunk_Alloc( int size, ha_pref preference );
 #define	CIN_hold	4
 #define CIN_silent	8
 #define CIN_shader	16
+// EF1 SP 1:1: retail "inGameCinematic" (CIN_PlayCinematic(name,1))
+// is an IN-LEVEL OVERLAY: it stays CA_ACTIVE + cl_paused=1 and draws the FMV over the live
+// (paused) game, instead of the fullscreen CA_CINEMATIC path. This bit selects that path.
+#define CIN_inGame	32
 
 /*
 ==============================================================
@@ -452,7 +481,7 @@ extern	vec4_t		colorMdGrey;
 extern	vec4_t		colorDkGrey;
 
 #define Q_COLOR_ESCAPE	'^'
-qboolean Q_IsColorString(const char *p);  // ^[0-9a-zA-Z]
+#define Q_IsColorString(p)	((p) && *(p) == Q_COLOR_ESCAPE && *((p)+1) && isalnum(*((p)+1) & 255)) // ^[0-9a-zA-Z]
 
 #define COLOR_BLACK	'0'
 #define COLOR_RED	'1'

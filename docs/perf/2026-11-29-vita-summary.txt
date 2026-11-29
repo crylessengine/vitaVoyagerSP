@@ -1,0 +1,27 @@
+# log start t=20.0s  fields: t fps avgms maxms main% rend% audio% gpuwait% armMHz gpuMHz h
+
+LOADS
+  load tour/deck02: total 65.8s | images 540 decode 15.2s upload 8.2s | sounds 446 23.7s | file reads 759 (37.4 MB) 11.9s
+  load tour/deck01: total 53.0s | images 545 decode 15.6s upload 8.3s | sounds 349 17.0s | file reads 735 (24.5 MB) 9.3s
+  load tour/deck02: total 65.8s | images 540 decode 15.2s upload 8.3s | sounds 437 23.6s | file reads 759 (37.4 MB) 12.1s
+  load voy1: total 63.8s | images 542 decode 15.2s upload 7.7s | sounds 449 27.6s | file reads 728 (23.6 MB) 9.6s
+  load borg1: total 67.5s | images 601 decode 18.3s upload 10.1s | sounds 326 20.5s | file reads 876 (41.3 MB) 13.1s
+  load voy1: total 63.8s | images 536 decode 14.9s upload 7.6s | sounds 427 27.1s | file reads 722 (27.1 MB) 10.7s
+  load voy2: total 52.3s | images 508 decode 11.4s upload 5.2s | sounds 323 18.4s | file reads 681 (34.4 MB) 10.5s
+  load voy3: total 60.6s | images 582 decode 14.3s upload 6.1s | sounds 398 23.5s | file reads 782 (32.4 MB) 11.2s
+  load voy4: total 81.4s | images 523 decode 10.8s upload 4.9s | sounds 849 45.1s | file reads 796 (34.9 MB) 12.6s
+  load voy4: total 82.2s | images 518 decode 10.7s upload 4.9s | sounds 903 46.7s | file reads 789 (34.9 MB) 12.5s
+
+SEGMENTS (gameplay rows = fps>=5)
+after                   rows   lock fps med    p5  <28% max>50ms%  main% mainmax  rend%  gpuw%  heap  vram            t
+start                     44   [30]    30.0   9.2    14        23     18      85      5    0.0   191    33     20-49
+tour/deck02              476   [30]    29.9  27.0     8        11     51      90     25    0.6   191    38    108-362
+tour/deck01              452   [30]    29.9  27.1     7        11     49      87     20    0.6   191    38    411-651
+tour/deck02              126   [30]    30.0  10.0    16        18     21     126      6    0.0   191    38    710-786
+voy1                      40   [30]    27.9   5.6    50        58     49     149      0    0.1   191    39    842-926
+borg1                    748   [30]    21.8  13.2    96        92     93     200      0    0.4   192    40    932-1339
+voy1                      47   [30]    26.0   5.1    77        81     86     127      0    0.5   191    37   1395-1426
+voy2                     372   [30]    29.4  14.7    30        35     75     186      0    0.8   192    36   1471-1676
+voy3                     628   [30]    29.9  21.0    19        22     63     203      0    0.8   192    38   1724-2135
+voy4                     244   [30]    18.1  10.2    99        95     95     354      0    0.2   192    36   2144-2280
+voy4                      82   [30]    20.6  13.5    93        91     92     188      0    0.4   192    36   2359-2408

@@ -39,7 +39,30 @@ void Key_Event(int key, int value, int time){
 	Com_QueueEvent(time, SE_KEY, key, value, 0, NULL);
 }
 
+void PERF_Toggle( void );
+void PERF_ToggleLock( void );
+void PERF_ToggleLog( void );
+
+// SELECT + <button> combos; the combo button press is not passed to the game
+static uint32_t Sys_SelectCombo(uint32_t keys, uint32_t button, qboolean *latch, void (*action)(void)) {
+	if ((keys & SCE_CTRL_SELECT) && (keys & button) && !(oldkeys & button)) {
+		action();
+		*latch = qtrue;
+	}
+	if (*latch) {
+		if (!(keys & button))
+			*latch = qfalse;
+		else
+			keys = (keys & ~button) | (oldkeys & button);
+	}
+	return keys;
+}
+
 void Sys_SetKeys(uint32_t keys, int time){
+	static qboolean perfLatch, lockLatch, logLatch;
+	keys = Sys_SelectCombo(keys, SCE_CTRL_TRIANGLE, &perfLatch, PERF_Toggle);     // perf overlay
+	keys = Sys_SelectCombo(keys, SCE_CTRL_SQUARE, &lockLatch, PERF_ToggleLock);   // 30 fps lock
+	keys = Sys_SelectCombo(keys, SCE_CTRL_CIRCLE, &logLatch, PERF_ToggleLog);     // perf.log
 	if((keys & SCE_CTRL_START) != (oldkeys & SCE_CTRL_START))
 		Key_Event(K_ESCAPE, (keys & SCE_CTRL_START) == SCE_CTRL_START, time);
 	if((keys & SCE_CTRL_SELECT) != (oldkeys & SCE_CTRL_SELECT))

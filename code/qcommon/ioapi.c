@@ -87,7 +87,20 @@ voidpf ZCALLBACK fopen_file_func (opaque, filename, mode)
         mode_fopen = "wb";
 
     if ((filename!=NULL) && (mode_fopen != NULL))
+#if 1 // FIXME?: code/qcommon/files.c should use unzOpen2() but it would need to duplicate this whole file to stay outside the unzip API for no particular benefit.
+    {
+        extern FILE *Sys_FOpen( const char *ospath, const char *mode );
+        file = Sys_FOpen(filename, mode_fopen);
+#ifdef __PSP2__
+        // pk3 archives: newlib's default stdio buffer is ~1 KB, so every small zip header
+        // read became a separate (slow) memory-card read. 64 KB cuts level-load I/O a lot.
+        if (file && (mode & ZLIB_FILEFUNC_MODE_READWRITEFILTER) == ZLIB_FILEFUNC_MODE_READ)
+            setvbuf((FILE *)file, NULL, _IOFBF, 64 * 1024);
+#endif
+    }
+#else
         file = fopen(filename, mode_fopen);
+#endif
     return file;
 }
 

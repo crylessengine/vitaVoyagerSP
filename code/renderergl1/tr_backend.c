@@ -727,6 +727,43 @@ void	RB_SetGL2D (void) {
 }
 
 
+#ifdef __PSP2__
+// Hardware movie frames (sp/vita_movie.c). The movie module hands over the newest decoded
+// frame here and passes the same pointer as DrawStretchRaw's data, which RE_StretchRaw
+// recognizes and maps directly instead of uploading.
+static const void *vitaMovieFrame;
+static int vitaMovieW, vitaMovieH;
+
+// Bind the cinematic scratch texture on unit 0 for real. GL_Bind trusts glState's cache,
+// which the SMP render thread shares; when it already "had" the scratch texture, vitaGL could
+// still have another texture bound (sky box, loading picture), and the frame data / GXM
+// descriptor then went into that texture -> white skies and loading screens.
+static void R_VitaBindScratch( int client ) {
+	int texnum = tr.scratchImage[client]->texnum;
+	glActiveTexture( GL_TEXTURE0 );
+	glClientActiveTexture( GL_TEXTURE0 );
+	glState.currenttmu = 0;
+	qglBindTexture( GL_TEXTURE_2D, texnum );
+	glState.currenttextures[0] = texnum;
+}
+
+void R_VitaMovieSetFrame( const void *data, int width, int height ) {
+	vitaMovieFrame = data;
+	vitaMovieW = width;
+	vitaMovieH = height;
+}
+
+// Movie finished: the cinematic texture's descriptor still points at freed movie memory, so
+// force the next cinematic upload to recreate the texture.
+void R_VitaMovieEnd( int client ) {
+	vitaMovieFrame = NULL;
+	if ( client >= 0 && client < 32 && tr.scratchImage[client] ) {
+		tr.scratchImage[client]->width = 0;
+		tr.scratchImage[client]->height = 0;
+	}
+}
+#endif
+
 /*
 =============
 RE_StretchRaw
@@ -744,6 +781,59 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, const byte *
 		return;
 	}
 	R_IssuePendingRenderCommands();
+
+#ifdef __PSP2__
+	// vitaGL: the immediate-mode quad below never showed up (cinematics stayed black), so
+	// upload the frame and draw it through the normal 2D path, like any menu picture.
+	{
+		extern qhandle_t RE_RegisterShaderFromImage( const char *name, int lightmapIndex, image_t *image, qboolean mipRawImage );
+		extern void RE_StretchPic( float x, float y, float w, float h, float s1, float t1, float s2, float t2, qhandle_t hShader );
+		extern void RE_SetColor( const float *rgba );
+		char shaderName[32];
+		qhandle_t hShader;
+
+		// (no RB_EndSurface here: tess belongs to the render thread with r_smp, and this path
+		// only queues a normal stretch-pic command)
+		if ( data && data == vitaMovieFrame ) {
+			// hardware-decoded movie frame (sp/vita_movie.c): point the cinematic texture's
+			// GXM descriptor at the YUV frame in GPU memory, no upload or conversion
+			SceGxmTexture *gxmTex;
+			R_VitaBindScratch( client );
+			if ( tr.scratchImage[client]->width != vitaMovieW || tr.scratchImage[client]->height != vitaMovieH ) {
+				// give vitaGL a texture object of the right size first
+				tr.scratchImage[client]->width = tr.scratchImage[client]->uploadWidth = vitaMovieW;
+				tr.scratchImage[client]->height = tr.scratchImage[client]->uploadHeight = vitaMovieH;
+				qglTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, vitaMovieW, vitaMovieH, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+				qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+				qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+				qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+				qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+			}
+			gxmTex = vglGetGxmTexture( GL_TEXTURE_2D );
+			if ( gxmTex ) {
+				sceGxmTextureInitLinear( gxmTex, data, SCE_GXM_TEXTURE_FORMAT_YVU420P2_CSC1, vitaMovieW, vitaMovieH, 0 );
+				sceGxmTextureSetMinFilter( gxmTex, SCE_GXM_TEXTURE_FILTER_LINEAR );
+				sceGxmTextureSetMagFilter( gxmTex, SCE_GXM_TEXTURE_FILTER_LINEAR );
+			}
+		} else {
+			RE_UploadCinematic( w, h, cols, rows, data, client, dirty );
+		}
+		Com_sprintf( shaderName, sizeof( shaderName ), "*cinematic%d", client );
+		hShader = RE_RegisterShaderFromImage( shaderName, LIGHTMAP_2D, tr.scratchImage[client], qfalse );
+		{
+			// draw opaque like the original StretchRaw (the 2D shader blends by the image's
+			// alpha, and save thumbnails / placeholders can have alpha 0)
+			shader_t *sh = R_GetShaderByHandle( hShader );
+			if ( sh && sh->stages[0] ) {
+				sh->stages[0]->stateBits = GLS_DEPTHTEST_DISABLE;
+				sh->stages[0]->alphaGen = AGEN_IDENTITY;
+			}
+		}
+		RE_SetColor( NULL );
+		RE_StretchPic( x, y, w, h, 0.0f, 0.0f, 1.0f, 1.0f, hShader );
+		return;
+	}
+#endif
 
 	if ( tess.numIndexes ) {
 		RB_EndSurface();
@@ -799,22 +889,37 @@ void RE_StretchRaw (int x, int y, int w, int h, int cols, int rows, const byte *
 
 void RE_UploadCinematic (int w, int h, int cols, int rows, const byte *data, int client, qboolean dirty) {
 
+#ifdef __PSP2__
+	R_VitaBindScratch( client );
+#else
 	GL_Bind( tr.scratchImage[client] );
+#endif
 
 	// if the scratchImage isn't in the format we want, specify it as a new texture
 	if ( cols != tr.scratchImage[client]->width || rows != tr.scratchImage[client]->height ) {
 		tr.scratchImage[client]->width = tr.scratchImage[client]->uploadWidth = cols;
 		tr.scratchImage[client]->height = tr.scratchImage[client]->uploadHeight = rows;
-		qglTexImage2D( GL_TEXTURE_2D, 0, GL_RGB, cols, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, data );
+		// GL_RGBA, not GL_RGB: vitaGL has no pixel writer for an RGB texture fed RGBA data in
+		// glTexSubImage2D (null call -> crash on the second upload: save-menu thumbnails, cinematics)
+		qglTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA, cols, rows, 0, GL_RGBA, GL_UNSIGNED_BYTE, data );
 		qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
 		qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
 		qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
 		qglTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );	
 	} else {
 		if (dirty) {
+#ifdef __PSP2__
+			// vitaGL: glTexSubImage2D updates of this texture never reached the screen (cinematics
+			// stayed on their first frame) and re-specifying it every frame exhausted texture memory,
+			// so write the new frame straight into the bound texture's storage.
+			void *texData = vglGetTexDataPointer( GL_TEXTURE_2D );
+			if ( texData )
+				memcpy( texData, data, cols * rows * 4 );
+#else
 			// otherwise, just subimage upload it so that drivers can tell we are going to be changing
 			// it and don't try and do a texture compression
 			qglTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, cols, rows, GL_RGBA, GL_UNSIGNED_BYTE, data );
+#endif
 		}
 	}
 }
@@ -960,6 +1065,14 @@ const void	*RB_DrawBuffer( const void *data ) {
 		qglClearColor( 1, 0, 0.5, 1 );
 		qglClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
 	}
+#ifdef __PSP2__
+	else {
+		// always start the frame from black: anything not drawn (sky, video side bars,
+		// loading screen gaps) showed stale previous frames ("hall of mirrors"/white)
+		qglClearColor( 0, 0, 0, 1 );
+		qglClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
+	}
+#endif
 
 	return (const void *)(cmd + 1);
 }
@@ -1147,6 +1260,75 @@ void RB_BrightScreen( void )
 
 /*
 =============
+EF1 SP savegame thumbnails
+
+RE_RequestSaveThumb arms a capture; the next RB_SwapBuffers reads the finished frame back
+(same point screenshots use) and point-samples it to 256x256 RGBA, bottom-up (glReadPixels
+row order), which is what the SP save 'SHOT' chunk and the Load menu expect.
+=============
+*/
+#define SAVE_THUMB_DIM 256
+static volatile qboolean saveThumbRequested;
+static qboolean saveThumbValid;
+static byte saveThumb[SAVE_THUMB_DIM * SAVE_THUMB_DIM * 4];
+
+void RE_RequestSaveThumb( void ) {
+#ifdef __PSP2__
+	// vitaGL: a glReadPixels inside the frame leaves the GXM scene in a state where the next
+	// draw faults in reload_ffp_shaders (crash when opening the in-game menu to save). Saves are
+	// written with a blank SHOT thumbnail instead (the bridge handles a missing capture).
+	return;
+#endif
+	saveThumbRequested = qtrue;
+}
+
+qboolean RE_GetSaveThumb( byte *dst ) {
+	if ( !saveThumbValid || !dst )
+		return qfalse;
+	Com_Memcpy( dst, saveThumb, sizeof( saveThumb ) );
+	return qtrue;
+}
+
+static void RB_CaptureSaveThumb( void ) {
+	int w = glConfig.vidWidth, h = glConfig.vidHeight, x, y;
+	byte *frame;
+
+	if ( !saveThumbRequested || w <= 0 || h <= 0 )
+		return;
+	saveThumbRequested = qfalse;
+
+	// Own buffer: with r_smp this runs on the render thread, where the hunk temp
+	// allocator (not thread-safe) must not be used.
+	{
+		static byte *thumbFrame;
+		static int thumbFrameSize;
+		if ( thumbFrameSize < w * h * 4 ) {
+			free( thumbFrame );
+			thumbFrame = malloc( w * h * 4 );
+			thumbFrameSize = thumbFrame ? w * h * 4 : 0;
+		}
+		if ( !thumbFrame )
+			return;
+		frame = thumbFrame;
+	}
+	glReadPixels( 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, frame );
+
+	for ( y = 0; y < SAVE_THUMB_DIM; y++ ) {
+		const byte *row = frame + ( ( y * h ) / SAVE_THUMB_DIM ) * w * 4;
+		byte *out = saveThumb + y * SAVE_THUMB_DIM * 4;
+		for ( x = 0; x < SAVE_THUMB_DIM; x++ ) {
+			const byte *px = row + ( ( x * w ) / SAVE_THUMB_DIM ) * 4;
+			out[x * 4 + 0] = px[0];
+			out[x * 4 + 1] = px[1];
+			out[x * 4 + 2] = px[2];
+			out[x * 4 + 3] = 255;
+		}
+	}
+	saveThumbValid = qtrue;
+}
+
+/*
+=============
 RB_SwapBuffers
 
 =============
@@ -1187,7 +1369,9 @@ const void	*RB_SwapBuffers( const void *data ) {
 #endif
 	
 	RB_BrightScreen();
-	
+
+	RB_CaptureSaveThumb();
+
 	if ( !glState.finishCalled ) {
 		qglFinish();
 	}

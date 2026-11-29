@@ -1,0 +1,55 @@
+# VitaDB listing (ready to paste)
+
+**Title:** vitaVoyager-SP
+
+**Author:** crylessengine
+
+**Version:** 1.0
+
+**Tags:** 3d, fps, commercial, singleplayer, port
+
+## Description
+
+A PS Vita port of the Star Trek: Voyager - Elite Force single-player campaign, based on vitaVoyager by Rinnegatamante (which runs the Holomatch multiplayer), lilium-voyager, VoyagerSP-Android and Raven Software's released Elite Force SP game source.
+
+No game data is included. You need your own copy of the retail game (GOG or CD with the official patch). The Raven game code is distributed as separate module files under Raven's "STEF Game Source License" (free, non-commercial, electronic distribution only); the engine is GPLv2. Unofficial fan port, not affiliated with or endorsed by Paramount/CBS, Activision or Raven Software.
+
+The port was written with substantial help from an AI coding assistant (Claude).
+
+## Requirements
+
+- `libshacccg.suprx` in `ur0:data/` (extract it yourself; not included)
+- Retail game data: `pak0.pk3`, `pak1.pk3`, `pak2.pk3`, `pak3.pk3` from the BaseEF folder of the GOG or CD version, copied to `ux0:data/voyagersp/baseEF/`
+- Optional: cutscenes converted to H.264 MP4 on a PC (see the README), copied to `ux0:data/voyagersp/baseEF/video/`
+
+## Changelog
+
+**v1.0** - first release
+- Full single-player campaign, with saving and loading
+- Voice-over and music
+- Hardware-decoded cutscenes (converted MP4; original Bink videos play in software as a fallback)
+- 30 fps lock
+- Performance overlay and performance log
+
+## Known issues
+
+1. Long loading times: a level load takes about 50-80 seconds.
+2. Black star background: sky boxes are not drawn, so space seen through windows and viewscreens (e.g. the Voyager bridge, Virtual Voyager decks) and some skylights is solid black.
+3. The frame rate can fall below 30 fps in heavier areas (CPU-bound).
+4. Mirrors render black; save-game thumbnails are blank.
+
+## Other fields
+
+- **AI Usage:** Yes
+- **Data files:** none (commercial game; the user supplies the game data)
+- **Source code:** https://github.com/crylessengine/vitaVoyagerSP
+- **Release page:** https://github.com/crylessengine/vitaVoyagerSP/releases
+
+## Before submitting
+
+- [ ] Take screenshots on the Vita (PS + START) and pick a few for the listing
+- [x] Public repo: https://github.com/crylessengine/vitaVoyagerSP (fork of Rinnegatamante/vitaVoyager)
+- [ ] Create a GitHub release with `vitaVoyagerSP.vpk`
+- [ ] Check the VPK contains `modules/efgame.mod`, `modules/efui.mod` and `licenses/`
+- [ ] Contact Rinnegatamante, the vitaVoyager author and VitaDB maintainer, before or when submitting
+- [ ] Fill in the VitaDB form from this page

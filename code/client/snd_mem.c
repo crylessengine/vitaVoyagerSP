@@ -133,15 +133,24 @@ static int ResampleSfx( sfx_t *sfx, int channels, int inrate, int inwidth, int s
 
 	for (i=0 ; i<outcount ; i++)
 	{
+		int frac;
 		srcsample += samplefrac >> 8;
 		samplefrac &= 255;
+		frac = samplefrac;			// fractional position of this output sample
 		samplefrac += fracstep;
 		for (j=0 ; j<channels ; j++)
 		{
+			// linear interpolation between neighbouring source samples (nearest-neighbour
+			// upsampling of 22 kHz voice to the 48 kHz Vita mixer sounded muffled/smeared)
+			int next = srcsample + j + channels;
+			if ( next >= samples * channels ) next = srcsample + j;
 			if( inwidth == 2 ) {
-				sample = ( ((short *)data)[srcsample+j] );
+				int a = ((short *)data)[srcsample+j], b = ((short *)data)[next];
+				sample = a + ( ( ( b - a ) * frac ) >> 8 );
 			} else {
-				sample = (unsigned int)( (unsigned char)(data[srcsample+j]) - 128) << 8;
+				int a = ( (unsigned char)(data[srcsample+j]) - 128 ) << 8;
+				int b = ( (unsigned char)(data[next]) - 128 ) << 8;
+				sample = a + ( ( ( b - a ) * frac ) >> 8 );
 			}
 			part = (i*channels+j)&(SND_CHUNK_SIZE-1);
 			if (part == 0) {
@@ -220,7 +229,19 @@ qboolean S_LoadSound( sfx_t *sfx )
 //	int		size;
 
 	// load it in
+#ifdef __PSP2__
+	{
+		extern uint64_t Vita_Now( void );
+		extern uint64_t vstat_sndUs;
+		extern int vstat_sndCount;
+		uint64_t t0 = Vita_Now();
+		data = S_CodecLoad(sfx->soundName, &info);
+		vstat_sndUs += Vita_Now() - t0;
+		vstat_sndCount++;
+	}
+#else
 	data = S_CodecLoad(sfx->soundName, &info);
+#endif
 	if(!data)
 		return qfalse;
 

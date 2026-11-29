@@ -28,3 +28,12 @@ $RECYCLE.BIN/
 *.velf
 *.elf
 *.sfo
+
+# Build outputs
+build/obj/
+builds/
+*.elf
+*.velf
+*.vpk
+param.sfo
+build/eboot.bin
