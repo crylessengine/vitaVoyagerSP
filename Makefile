@@ -60,7 +60,7 @@ ARCHFLAGS := -mfpu=neon -mcpu=cortex-a9 -mthumb-interwork -fsigned-char -fno-sho
 
 CFLAGS  = $(foreach d,$(INCLUDES),-I$(d)) -D__PSP2__ -D__FLOAT_WORD_ORDER=1 -D__GNU__ -DRELEASE \
 	-DUSE_ICON -DARCH_STRING=\"arm\" -DBOTLIB -DUSE_CODEC_VORBIS -DUSE_CODEC_MP3 -DUSE_INTERNAL_MP3 -DFPM_64BIT $(BINK_DEF) \
-	-DPRODUCT_VERSION=\"1.0-vitasp\" -DHAVE_VM_COMPILED=true -DELITEFORCE -DEFSP_VITA \
+	-DPRODUCT_VERSION=\"1.1-vitasp\" -DHAVE_VM_COMPILED=true -DELITEFORCE -DEFSP_VITA \
 	$(ARCHFLAGS) -Wl,-q,--no-enum-size-warning -O3 -g -ffast-math -fno-strict-aliasing \
 	-Wno-old-style-definition
 
@@ -122,7 +122,7 @@ all: $(TARGET).vpk
 
 $(TARGET).vpk: $(TARGET).velf $(MODULES)
 	vita-make-fself -c -s $< build/eboot.bin
-	vita-mksfoex -s TITLE_ID=$(TITLE) -d ATTRIBUTE2=12 "Elite Force SP" param.sfo
+	vita-mksfoex -s TITLE_ID=$(TITLE) -s APP_VER=01.10 -d ATTRIBUTE2=12 "Elite Force SP" param.sfo
 	vita-pack-vpk -s param.sfo -b build/eboot.bin $(TARGET).vpk \
 		-a build/efgame.mod=modules/efgame.mod \
 		-a build/efui.mod=modules/efui.mod \

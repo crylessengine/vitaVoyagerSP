@@ -2417,8 +2417,20 @@ void Com_ExecuteCfg(void)
 		// One-time PS Vita control defaults (key names from cl_keys.c / psp2_input.c:
 		// START=ESCAPE, SELECT=ENTER, right stick = look via the mouse path). Same
 		// one-shot stamp scheme as Android so Controls-menu rebinds persist.
-#define VITA_DEFAULTS_VERSION 1
-		if ( Cvar_VariableIntegerValue( "in_vitaDefaults" ) < VITA_DEFAULTS_VERSION )
+#define VITA_DEFAULTS_VERSION 2   // v2: D-pad up = +info (mission objectives, Tab on PC)
+		if ( Cvar_VariableIntegerValue( "in_vitaDefaults" ) == 1 )
+		{
+			// v1 -> v2: move D-pad up to the mission objectives only if the user kept the old default
+			extern int Key_StringToKeynum( char *str );
+			extern char *Key_GetBinding( int keynum );
+			const char *b = Key_GetBinding( Key_StringToKeynum( "UPARROW" ) );
+			if ( !b || !*b || !Q_stricmp( b, "weapnext" ) ) {
+				Cbuf_AddText( "bind UPARROW \"+info\"\n" );
+				Cbuf_Execute();
+			}
+			Cvar_Set( "in_vitaDefaults", XSTRING( VITA_DEFAULTS_VERSION ) );
+		}
+		else if ( Cvar_VariableIntegerValue( "in_vitaDefaults" ) < VITA_DEFAULTS_VERSION )
 		{
 			Cbuf_AddText(
 				"seta cl_run 1\n"
@@ -2430,7 +2442,7 @@ void Com_ExecuteCfg(void)
 				"bind CIRCLE \"+movedown\"\n"
 				"bind SQUARE \"+use\"\n"
 				"bind TRIANGLE \"weapnext\"\n"
-				"bind UPARROW \"weapnext\"\n"
+				"bind UPARROW \"+info\"\n"
 				"bind DOWNARROW \"weapprev\"\n"
 				"bind LEFTARROW \"+speed\"\n"
 				"bind RIGHTARROW \"centerview\"\n"

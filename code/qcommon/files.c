@@ -1403,7 +1403,12 @@ long FS_FOpenFileReadDir(const char *filename, searchpath_t *search, fileHandle_
 					if(uniqueFILE)
 					{
 						// open a new file on the pakfile
+#ifdef __PSP2__
+						// own zip state on the already open archive (no reopen + central directory search per file)
+						fsh[*file].handleFiles.file.z = unzDupShared(pak->handle);
+#else
 						fsh[*file].handleFiles.file.z = unzOpen(pak->pakFilename);
+#endif
 
 						if(fsh[*file].handleFiles.file.z == NULL)
 							Com_Error(ERR_FATAL, "Couldn't open %s", pak->pakFilename);

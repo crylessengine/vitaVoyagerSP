@@ -59,7 +59,11 @@ woven in by Terry Thorsen 1/2003.
 
 
 #ifndef UNZ_BUFSIZE
+#ifdef __PSP2__
+#define UNZ_BUFSIZE (65536)   /* fewer, larger card reads */
+#else
 #define UNZ_BUFSIZE (16384)
+#endif
 #endif
 
 #ifndef UNZ_MAXFILENAMEINZIP
@@ -141,6 +145,7 @@ typedef struct
     unsigned long keys[3];     /* keys defining the pseudo-random sequence */
     const unsigned long* pcrc_32_tab;
 #    endif
+    int shared_stream;         /* filestream belongs to another unz_s (unzDupShared) */
 } unz_s;
 
 
@@ -483,6 +488,7 @@ extern unzFile ZEXPORT unzOpen2 (path, pzlib_filefunc_def)
     us.central_pos = central_pos;
     us.pfile_in_zip_read = NULL;
     us.encrypted = 0;
+    us.shared_stream = 0;
 
 
     s=(unz_s*)ALLOC(sizeof(unz_s));
@@ -514,9 +520,33 @@ extern int ZEXPORT unzClose (file)
     if (s->pfile_in_zip_read!=NULL)
         unzCloseCurrentFile(file);
 
-    ZCLOSE(s->z_filefunc, s->filestream);
+    if (!s->shared_stream)
+        ZCLOSE(s->z_filefunc, s->filestream);
     TRYFREE(s);
     return UNZ_OK;
+}
+
+/*
+  Second handle on an already open zip file: same stream, own "current file" state.
+  Every read/seek in this file positions the stream absolutely first, so several handles can
+  share one stream as long as they are used from one thread. unzClose on the copy leaves the
+  stream open. Avoids re-opening the archive and searching its central directory per file
+  (very slow on the PS Vita memory card).
+*/
+extern unzFile ZEXPORT unzDupShared (file)
+    unzFile file;
+{
+    unz_s *s, *d;
+    if (file==NULL)
+        return NULL;
+    s=(unz_s*)file;
+    d=(unz_s*)ALLOC(sizeof(unz_s));
+    if (d==NULL)
+        return NULL;
+    *d=*s;
+    d->pfile_in_zip_read=NULL;
+    d->shared_stream=1;
+    return (unzFile)d;
 }
 
 

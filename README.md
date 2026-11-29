@@ -120,7 +120,8 @@ Copy `out/*.mp4` (or the contents of the `video` folder) to `ux0:data/voyagersp/
 | Cross | Jump |
 | Circle | Crouch |
 | Square | Use |
-| Triangle / D-pad up | Next weapon |
+| Triangle | Next weapon |
+| D-pad up | Mission objectives (hold; Tab on PC) |
 | D-pad down | Previous weapon |
 | D-pad left | Walk (hold) |
 | D-pad right | Centre view |

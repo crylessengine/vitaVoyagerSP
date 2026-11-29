@@ -169,6 +169,11 @@ void R_LoadJPG(const char *filename, unsigned char **pic, int *width, int *heigh
    * automatically convert 8-bit greyscale images to RGB as well.
    */
   cinfo.out_color_space = JCS_RGB;
+#ifdef __PSP2__
+  /* faster decode on the Vita CPU (textures are DXT-compressed afterwards anyway) */
+  cinfo.dct_method = JDCT_IFAST;
+  cinfo.do_fancy_upsampling = FALSE;
+#endif
 
   /* Step 5: Start decompressor */
 
