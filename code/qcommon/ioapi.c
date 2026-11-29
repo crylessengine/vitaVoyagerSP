@@ -17,6 +17,9 @@
 #endif
 
 #include "ioapi.h"
+#ifdef __PSP2__
+#include "../psp2/psp2_vstat.h"
+#endif
 
 
 
@@ -91,12 +94,6 @@ voidpf ZCALLBACK fopen_file_func (opaque, filename, mode)
     {
         extern FILE *Sys_FOpen( const char *ospath, const char *mode );
         file = Sys_FOpen(filename, mode_fopen);
-#ifdef __PSP2__
-        // pk3 archives: newlib's default stdio buffer is ~1 KB, so every small zip header
-        // read became a separate (slow) memory-card read. 64 KB cuts level-load I/O a lot.
-        if (file && (mode & ZLIB_FILEFUNC_MODE_READWRITEFILTER) == ZLIB_FILEFUNC_MODE_READ)
-            setvbuf((FILE *)file, NULL, _IOFBF, 64 * 1024);
-#endif
     }
 #else
         file = fopen(filename, mode_fopen);
@@ -112,7 +109,13 @@ uLong ZCALLBACK fread_file_func (opaque, stream, buf, size)
    uLong size;
 {
     uLong ret;
+#ifdef __PSP2__
+    VSTAT_BEGIN();
     ret = (uLong)fread(buf, 1, (size_t)size, (FILE *)stream);
+    VSTAT_END(VS_IORD, ret);
+#else
+    ret = (uLong)fread(buf, 1, (size_t)size, (FILE *)stream);
+#endif
     return ret;
 }
 
@@ -159,7 +162,15 @@ long ZCALLBACK fseek_file_func (opaque, stream, offset, origin)
     default: return -1;
     }
     ret = 0;
+#ifdef __PSP2__
+    {
+        VSTAT_BEGIN();
+        fseek((FILE *)stream, offset, fseek_origin);
+        VSTAT_END(VS_IOSEEK, 0);
+    }
+#else
     fseek((FILE *)stream, offset, fseek_origin);
+#endif
     return ret;
 }
 

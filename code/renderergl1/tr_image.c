@@ -21,6 +21,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 */
 // tr_image.c
 #include "tr_local.h"
+#ifdef __PSP2__
+#include "../psp2/psp2_vstat.h"
+#endif
+
 
 static byte			 s_intensitytable[256];
 static unsigned char s_gammatable[256];
@@ -956,7 +960,16 @@ void R_LoadImage( const char *name, byte **pic, int *width, int *height )
 			if( !Q_stricmp( ext, imageLoaders[ i ].ext ) )
 			{
 				// Load
+				{
+#ifdef __PSP2__
+				const char *e_ = imageLoaders[ i ].ext;
+				VSTAT_BEGIN();
 				imageLoaders[ i ].ImageLoader( localName, pic, width, height );
+				VSTAT_END( e_[0] == 'j' ? VS_JPG : e_[0] == 't' ? VS_TGA : VS_IMGOTHER, 0 );
+#else
+				imageLoaders[ i ].ImageLoader( localName, pic, width, height );
+#endif
+				}
 				break;
 			}
 		}
@@ -990,7 +1003,16 @@ void R_LoadImage( const char *name, byte **pic, int *width, int *height )
 		altName = va( "%s.%s", localName, imageLoaders[ i ].ext );
 
 		// Load
-		imageLoaders[ i ].ImageLoader( altName, pic, width, height );
+		{
+#ifdef __PSP2__
+				const char *e_ = imageLoaders[ i ].ext;
+				VSTAT_BEGIN();
+				imageLoaders[ i ].ImageLoader( altName, pic, width, height );
+				VSTAT_END( e_[0] == 'j' ? VS_JPG : e_[0] == 't' ? VS_TGA : VS_IMGOTHER, 0 );
+#else
+				imageLoaders[ i ].ImageLoader( altName, pic, width, height );
+#endif
+				}
 
 		if( *pic )
 		{

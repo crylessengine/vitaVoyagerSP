@@ -29,6 +29,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // includes for the Q3 sound system
 #include "client.h"
 #include "snd_codec.h"
+#ifdef __PSP2__
+#include "../psp2/psp2_vstat.h"
+#endif
+
 
 // includes for the MP3 codec
 #ifdef USE_INTERNAL_MP3
@@ -440,7 +444,17 @@ int S_MP3_Decode(snd_stream_t *stream)
 	madstream = &mp3info->madstream;
 	madframe = &mp3info->madframe;
 
+#ifdef __PSP2__
+	int decErr;
+	{
+		VSTAT_BEGIN();
+		decErr = mad_frame_decode(madframe, madstream);
+		VSTAT_END(VS_MP3DEC, 0);
+	}
+	if(decErr)
+#else
 	if(mad_frame_decode(madframe, madstream))
+#endif
 	{
 		if(madstream->error == MAD_ERROR_BUFLEN)
 		{
@@ -468,7 +482,15 @@ int S_MP3_Decode(snd_stream_t *stream)
 
 	// generate pcm data
 	madsynth = &mp3info->madsynth;
+#ifdef __PSP2__
+	{
+		VSTAT_BEGIN();
+		mad_synth_frame(madsynth, madframe);
+		vstat_us[VS_MP3DEC] += Vita_Now() - vstat_t0_;
+	}
+#else
 	mad_synth_frame(madsynth, madframe);
+#endif
 
 	pcm = &madsynth->pcm;
 

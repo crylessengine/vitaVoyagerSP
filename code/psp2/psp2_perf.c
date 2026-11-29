@@ -16,6 +16,7 @@ the swap-wait share of the frame plus the GPU clock.
 #include <vitaGL.h>
 #include <malloc.h>
 #include "../client/client.h"
+#include "psp2_vstat.h"
 
 extern SceUID renderThreadHandle;   // psp2_glimp.c (only valid when r_smp spawned it)
 SceUID psp2_audioThread;            // set by psp2_snd.c
@@ -86,18 +87,38 @@ uint64_t vstat_imgDecodeUs, vstat_imgUploadUs, vstat_sndUs, vstat_fsUs, vstat_fs
 int      vstat_imgCount, vstat_sndCount, vstat_fsCount;
 static uint64_t vstat_begin;
 
+uint64_t vstat_us[VS_MAX], vstat_bytes[VS_MAX];
+uint32_t vstat_n[VS_MAX];
+
 uint64_t Vita_Now( void ) { return sceKernelGetProcessTimeWide(); }
 
 void Vita_LoadStatsBegin( void ) {
 	vstat_imgDecodeUs = vstat_imgUploadUs = vstat_sndUs = vstat_fsUs = vstat_fsBytes = 0;
 	vstat_imgCount = vstat_sndCount = vstat_fsCount = 0;
+	memset( vstat_us, 0, sizeof( vstat_us ) );
+	memset( vstat_bytes, 0, sizeof( vstat_bytes ) );
+	memset( vstat_n, 0, sizeof( vstat_n ) );
 	vstat_begin = Vita_Now();
+}
+
+static void Vita_LoadStatsDetail( char *out, int size ) {
+#define VS_S( id ) ( vstat_us[id] / 1e6 )
+	Com_sprintf( out, size,
+		"load detail: pk3 read %u calls %.1f MB %.1fs, seek %u %.1fs, fopen %u %.1fs, unz %.1fs | "
+		"wav %u %.1fs, mp3 %u %.1fs (decode %.1fs) | jpg %u %.1fs, tga %u %.1fs, other %u %.1fs | "
+		"models %u %.1fs, world %.1fs, cm %.1fs",
+		vstat_n[VS_IORD], vstat_bytes[VS_IORD] / 1048576.0, VS_S( VS_IORD ),
+		vstat_n[VS_IOSEEK], VS_S( VS_IOSEEK ), vstat_n[VS_FOPEN], VS_S( VS_FOPEN ), VS_S( VS_UNZ ),
+		vstat_n[VS_WAV], VS_S( VS_WAV ), vstat_n[VS_MP3], VS_S( VS_MP3 ), VS_S( VS_MP3DEC ),
+		vstat_n[VS_JPG], VS_S( VS_JPG ), vstat_n[VS_TGA], VS_S( VS_TGA ), vstat_n[VS_IMGOTHER], VS_S( VS_IMGOTHER ),
+		vstat_n[VS_MODEL], VS_S( VS_MODEL ), VS_S( VS_WORLD ), VS_S( VS_CM ) );
+#undef VS_S
 }
 
 void Vita_LoadStatsReport( const char *tag ) {
 	FILE *f;
 	uint64_t total = vstat_begin ? Vita_Now() - vstat_begin : 0;
-	char line[320];
+	char line[512];
 	Com_sprintf( line, sizeof( line ),
 		"load %s: total %.1fs | images %d decode %.1fs upload %.1fs | sounds %d %.1fs | "
 		"file reads %d (%.1f MB) %.1fs",
@@ -105,6 +126,10 @@ void Vita_LoadStatsReport( const char *tag ) {
 		vstat_sndCount, vstat_sndUs / 1e6, vstat_fsCount, vstat_fsBytes / 1048576.0, vstat_fsUs / 1e6 );
 	Com_Printf( "%s\n", line );
 	f = fopen( "ux0:data/voyagersp/efsp.log", "a" );
+	if ( f ) fprintf( f, "[efsp I/perf] %s\n", line );
+	PERF_LogLine( line );
+	Vita_LoadStatsDetail( line, sizeof( line ) );
+	Com_Printf( "%s\n", line );
 	if ( f ) { fprintf( f, "[efsp I/perf] %s\n", line ); fclose( f ); }
 	PERF_LogLine( line );
 	vstat_begin = 0;
@@ -113,7 +138,10 @@ void Vita_LoadStatsReport( const char *tag ) {
 void PERF_Init( void ) {
 	vita_perf    = Cvar_Get( "vita_perf", "0", CVAR_ARCHIVE );
 	vita_fpslock = Cvar_Get( "vita_fpslock", "30", CVAR_ARCHIVE );
-	vita_perflog = Cvar_Get( "vita_perflog", "0", CVAR_ARCHIVE );
+	// perf log always starts off (configs from earlier builds saved it with seta)
+	vita_perflog = Cvar_Get( "vita_perflog", "0", 0 );
+	vita_perflog->flags &= ~CVAR_ARCHIVE;
+	Cvar_Set( "vita_perflog", "0" );
 	// one-time switch for configs saved by older builds: 30 fps lock on, overlay hidden
 	if ( Cvar_VariableIntegerValue( "vita_perfDefaults" ) < 1 ) {
 		Cvar_Set( "vita_perf", "0" );

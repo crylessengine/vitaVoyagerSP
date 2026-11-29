@@ -32,6 +32,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "q_shared.h"
 #include "qcommon.h"
 #include "unzip.h"
+#ifdef __PSP2__
+#include "../psp2/psp2_vstat.h"
+#endif
+
 
 /*
 =============================================================================
@@ -1501,7 +1505,19 @@ Used for streaming data out of either a
 separate file or a ZIP file.
 ===========
 */
+static long FS_FOpenFileRead_vimpl(const char *filename, fileHandle_t *file, qboolean uniqueFILE);
 long FS_FOpenFileRead(const char *filename, fileHandle_t *file, qboolean uniqueFILE)
+{
+#ifdef __PSP2__
+	VSTAT_BEGIN();
+	long r = FS_FOpenFileRead_vimpl(filename, file, uniqueFILE);
+	VSTAT_END(VS_FOPEN, 0);
+	return r;
+#else
+	return FS_FOpenFileRead_vimpl(filename, file, uniqueFILE);
+#endif
+}
+static long FS_FOpenFileRead_vimpl(const char *filename, fileHandle_t *file, qboolean uniqueFILE)
 {
 	searchpath_t *search;
 	long len;
@@ -1693,7 +1709,15 @@ int FS_Read( void *buffer, int len, fileHandle_t f ) {
 		}
 		return len;
 	} else {
+#ifdef __PSP2__
+		int r;
+		VSTAT_BEGIN();
+		r = unzReadCurrentFile(fsh[f].handleFiles.file.z, buffer, len);
+		VSTAT_END(VS_UNZ, r > 0 ? r : 0);
+		return r;
+#else
 		return unzReadCurrentFile(fsh[f].handleFiles.file.z, buffer, len);
+#endif
 	}
 }
 

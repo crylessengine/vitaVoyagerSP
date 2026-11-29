@@ -30,6 +30,8 @@ Updated 2026-11-29. Development branch `worktree-sp-port` (private repo); public
    to view origin (tried per-vertex origin), GL state reset, r_ext_multitexture, texture compression.
    Next ideas: r_showsky test, check vglDrawObjects with mapped pointers inside the sky path, compare voy1 (worked).
 2. **Mirrors** (misc_portal_surface) render black.
+   Minor: conference room -> bridge visible through a wall, not the other way (screenshot from 2026-11-29; maybe the
+   original map). The stars on the bridge viewscreen in a voy1 cutscene are a static texture, not the sky box.
 3. **Performance on Vita**: first hardware log 2026-11-29 in `docs/perf/` (summary: `python tools/perf_summary.py <perf.log>`).
    - CPU 444 MHz, GPU 222 MHz. GPU wait is 0-1% everywhere: never GPU-bound. The main thread is the limit.
    - With the render thread working (tour decks): 30 fps held, main ~50%, render ~20-25%.
@@ -38,8 +40,10 @@ Updated 2026-11-29. Development branch `worktree-sp-port` (private repo); public
      creation failed. **Fixed** (thread kept for the session, failure logged as `[efsp E/smp]`); needs a re-test.
    - Level loads 52-82 s (emulator 8-11 s): sounds 17-47 s (largest; voy4 has ~850-900 sounds), image decode
      11-18 s, upload 5-10 s, file reads 9-13 s for 24-41 MB (the `sounds` timer covers file read + decode).
-     Done for 1.0 (needs a Vita re-test): 64 KB stdio buffer on pk3 handles (`ioapi.c`, was newlib's ~1 KB),
-     libmad built in ARM mode with its ARM-asm fixed point (`FPM_ARM`). Next ideas: upload without DXT
+     Vita re-test 2026-11-29 (module build): render thread fix confirmed (median 30 fps on every map, main 38-53%),
+     but loads were not faster (voy1 69.5 s): a 64 KB stdio buffer on pk3 handles made file reads slower and was
+     reverted; libmad FPM_ARM (kept) made no visible difference. Added a `load detail:` line (pk3 read/seek calls,
+     fopen, inflate, wav/mp3/decode, jpg/tga, models, world, cm) to find the real cost; waiting for a Vita log. Next ideas: upload without DXT
      compression (vitaGL compresses in software; costs VRAM), cache decoded sounds/textures on ux0.
 
 ## Release 1.0 (public)

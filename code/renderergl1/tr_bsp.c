@@ -22,6 +22,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_map.c
 
 #include "tr_local.h"
+#ifdef __PSP2__
+#include "../psp2/psp2_vstat.h"
+#endif
+
 
 /*
 
@@ -1791,7 +1795,17 @@ RE_LoadWorldMap
 Called directly from cgame
 =================
 */
+static void RE_LoadWorldMap_vimpl( const char *name );
 void RE_LoadWorldMap( const char *name ) {
+#ifdef __PSP2__
+	VSTAT_BEGIN();
+	RE_LoadWorldMap_vimpl( name );
+	VSTAT_END(VS_WORLD, 0);
+#else
+	RE_LoadWorldMap_vimpl( name );
+#endif
+}
+static void RE_LoadWorldMap_vimpl( const char *name ) {
 	int			i;
 	dheader_t	*header;
 	union {

@@ -6,6 +6,14 @@ It is a fork of [Rinnegatamante/vitaVoyager](https://github.com/Rinnegatamante/v
 
 **No game data is included.** You need your own copy of the retail game (GOG or CD, patched). This is an unofficial, non-commercial fan project (see [Disclaimer](#disclaimer)).
 
+Screenshots from a PS Vita:
+
+| | |
+|---|---|
+| ![Borg cube combat](docs/screenshots/01-borg-combat.jpg) | ![Voyager bridge](docs/screenshots/02-bridge.jpg) |
+| ![Janeway on the bridge](docs/screenshots/03-bridge-janeway.jpg) | ![Cutscene with the viewscreen](docs/screenshots/04-cutscene-viewscreen.jpg) |
+| ![Holodeck](docs/screenshots/05-holodeck.jpg) | ![Borg console](docs/screenshots/06-borg-console.jpg) |
+
 ## Status
 
 The full campaign runs on a real PS Vita: menus, missions, map changes, saving and loading, voice-over and music, and cutscenes. The game is playable, but not polished.
@@ -19,6 +27,7 @@ The full campaign runs on a real PS Vita: menus, missions, map changes, saving a
 Smaller issues:
 
 - Mirrors (`misc_portal_surface`, e.g. crew quarters glass) render black.
+- From the conference room you can see into the bridge through a wall, but not the other way round. This may be in the original map.
 - Save-game thumbnails are blank (reading back the framebuffer crashed vitaGL). Saves themselves work, and the loading screen can be plain black where the thumbnail would be.
 - Audio does not use OpenAL; it goes through the base DMA mixer (`psp2_snd.c`).
 
@@ -149,13 +158,13 @@ Vita3K reports 0% CPU and an invalid VRAM free size, so check those two lines on
 
 The overlay's last two lines show the lock and log state.
 
-**Performance log.** Press **Select + Circle**, or set `vita_perflog 1`, to append the overlay numbers twice a second to `ux0:data/voyagersp/perf.log`. Logging keeps running with the overlay hidden and stays on across restarts until you turn it off. Each session starts with a `# log start` header naming the columns:
+**Performance log.** Press **Select + Circle**, or set `vita_perflog 1`, to append the overlay numbers twice a second to `ux0:data/voyagersp/perf.log`. Logging keeps running with the overlay hidden. It always starts off when the game is launched. Each session starts with a `# log start` header naming the columns:
 
 ```
 t fps avgms maxms main% rend% audio% gpuwait% armMHz gpuMHz heapMB vramMB lock
 ```
 
-`t` is seconds since the game started. `vramMB` is `-1` where the free size is invalid (emulators). Level-load timing lines (`load <map>: total ...`) are written to the same file.
+`t` is seconds since the game started. `vramMB` is `-1` where the free size is invalid (emulators). Level-load timing lines (`load <map>: total ...` and a `load detail:` breakdown) are written to the same file and to `efsp.log`.
 
 ## Building
 

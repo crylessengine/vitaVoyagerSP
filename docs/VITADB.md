@@ -47,7 +47,7 @@ The port was written with substantial help from an AI coding assistant (Claude).
 
 ## Before submitting
 
-- [ ] Take screenshots on the Vita (PS + START) and pick a few for the listing
+- [x] Screenshots (960x544, from a Vita): `docs/screenshots/01-borg-combat.jpg` ... `06-borg-console.jpg` (the raw PNGs are bigger; VitaDB accepts either)
 - [x] Public repo: https://github.com/crylessengine/vitaVoyagerSP (fork of Rinnegatamante/vitaVoyager)
 - [ ] Create a GitHub release with `vitaVoyagerSP.vpk`
 - [ ] Check the VPK contains `modules/efgame.mod`, `modules/efui.mod` and `licenses/`

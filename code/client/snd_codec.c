@@ -23,6 +23,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 
 #include "client.h"
 #include "snd_codec.h"
+#ifdef __PSP2__
+#include "../psp2/psp2_vstat.h"
+#endif
+
 
 static snd_codec_t *codecs;
 
@@ -91,7 +95,16 @@ static void *S_CodecGetSound(const char *filename, snd_info_t *info)
 			{
 				// Load
 				if( info )
+				{
+#ifdef __PSP2__
+					extern snd_codec_t mp3_codec, wav_codec;
+					VSTAT_BEGIN();
 					rtn = codec->load(localName, info);
+					VSTAT_END(codec == &wav_codec ? VS_WAV : VS_MP3, 0);
+#else
+					rtn = codec->load(localName, info);
+#endif
+				}
 				else
 					rtn = codec->open(localName);
 				break;
@@ -128,7 +141,16 @@ static void *S_CodecGetSound(const char *filename, snd_info_t *info)
 
 		// Load
 		if( info )
-			rtn = codec->load(altName, info);
+		{
+#ifdef __PSP2__
+					extern snd_codec_t mp3_codec, wav_codec;
+					VSTAT_BEGIN();
+					rtn = codec->load(altName, info);
+					VSTAT_END(codec == &wav_codec ? VS_WAV : VS_MP3, 0);
+#else
+					rtn = codec->load(altName, info);
+#endif
+				}
 		else
 			rtn = codec->open(altName);
 

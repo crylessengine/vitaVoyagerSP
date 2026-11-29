@@ -22,6 +22,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // cmodel.c -- model loading
 
 #include "cm_local.h"
+#ifdef __PSP2__
+#include "../psp2/psp2_vstat.h"
+#endif
+
 
 #ifdef BSPC
 
@@ -566,7 +570,17 @@ CM_LoadMap
 Loads in the map and all submodels
 ==================
 */
+static void CM_LoadMap_vimpl( const char *name, qboolean clientload, int *checksum );
 void CM_LoadMap( const char *name, qboolean clientload, int *checksum ) {
+#ifdef __PSP2__
+	VSTAT_BEGIN();
+	CM_LoadMap_vimpl( name, clientload, checksum );
+	VSTAT_END(VS_CM, 0);
+#else
+	CM_LoadMap_vimpl( name, clientload, checksum );
+#endif
+}
+static void CM_LoadMap_vimpl( const char *name, qboolean clientload, int *checksum ) {
 	union {
 		int				*i;
 		void			*v;

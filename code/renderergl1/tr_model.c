@@ -22,6 +22,10 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // tr_models.c -- model loading and caching
 
 #include "tr_local.h"
+#ifdef __PSP2__
+#include "../psp2/psp2_vstat.h"
+#endif
+
 
 #define	LL(x) x=LittleLong(x)
 
@@ -249,7 +253,19 @@ optimization to prevent disk rescanning if they are
 asked for again.
 ====================
 */
+static qhandle_t RE_RegisterModel_vimpl( const char *name );
 qhandle_t RE_RegisterModel( const char *name ) {
+#ifdef __PSP2__
+	qhandle_t r_;
+	VSTAT_BEGIN();
+	r_ = RE_RegisterModel_vimpl( name );
+	VSTAT_END(VS_MODEL, 0);
+	return r_;
+#else
+	return RE_RegisterModel_vimpl( name );
+#endif
+}
+static qhandle_t RE_RegisterModel_vimpl( const char *name ) {
 	model_t		*mod;
 	qhandle_t	hModel;
 	qboolean	orgNameFailed = qfalse;
