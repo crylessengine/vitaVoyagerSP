@@ -465,7 +465,20 @@ int idtech_main (unsigned int argc, void* argv){
     sceIoMkdir(DEFAULT_BASEDIR, 777);
     Sys_SetBinaryPath(DEFAULT_BASEDIR);
     Sys_SetDefaultInstallPath(DEFAULT_BASEDIR);
-	
+
+    // Reuse the game data of the vitaVoyager (Holomatch) port: if our baseEF has no pak0.pk3
+    // but ux0:data/voyager/baseEF does, read the paks from there (lowest-priority search path).
+    // Saves, config and logs stay in DEFAULT_BASEDIR.
+    {
+        SceIoStat st;
+        if (sceIoGetstat(DEFAULT_BASEDIR "/baseEF/pak0.pk3", &st) < 0 &&
+            sceIoGetstat("ux0:data/voyager/baseEF/pak0.pk3", &st) >= 0) {
+            Q_strncpyz(commandLine, "+set fs_cdpath ux0:data/voyager", sizeof(commandLine));
+            FILE *f = fopen(DEFAULT_BASEDIR "/efsp.log", "a");
+            if (f) { fprintf(f, "[efsp I/fs] using game data from ux0:data/voyager/baseEF (vitaVoyager)\n"); fclose(f); }
+        }
+    }
+
     CON_Init();
     Com_Init(commandLine);
     NET_Init();

@@ -1,11 +1,11 @@
-// sp_ui_bridge.cpp — bridge for EF1's native SP UI module (libefui.so, GetUIAPI).
+// sp_ui_bridge.cpp — bridge for EF1's native SP UI module (libefui.so = efui.mod on the Vita, GetUIAPI).
 // EF1's SP UI is FAKK/Q2 direct-struct style: GetUIAPI() returns a uiexport_t* (12 fns);
 // the engine passes a uiimport_t* (59 fns) into UI_Init. NOT the Q3 vmMain/syscall style.
 // This bridge fills uiimport_t (renderer/sound via the shared SPR_* path, the rest via the
 // lilium engine), loads the module, and exposes neutral SPUI_* drive calls (sp_ui.h) that
 // the engine hooks invoke instead of the Holomatch vm/ui.qvm path.
 //
-// Compiled in the sp_game_bridge static lib (SP UI headers + ef_android_compat.h force-include).
+// Compiled in the sp_game_bridge static lib (SP UI headers + efgame/android/ef_android_compat.h force-include).
 #include "q_shared.h"
 #include "tr_types.h"        // refEntity_t, refdef_t, glconfig_t, polyVert_t, orientation_t
 // NOTE: do NOT include qcommon.h — it declares the engine funcs (Com_Printf, FS_*, ...) in C++
@@ -20,7 +20,7 @@
 #endif
 #include <string.h>
 #include <stdarg.h>
-#include "sp_log.h"          // logcat on Android, stderr on Linux
+#include "sp_log.h"          // efsp.log on the Vita, stderr elsewhere
 
 static void ulog(const char* fmt, ...){ va_list a; va_start(a,fmt); SP_LogLineV(SP_LOG_INFO,"ui",fmt,a); va_end(a); }
 
@@ -244,7 +244,7 @@ extern "C" void SPUI_Shutdown(void){
     // main menu drew with shader handles past the end of the rebuilt table ("R_GetShaderByHandle:
     // out of range hShader 46/47/48" every frame). This is the same rule the game module already
     // follows (SP_LoadGame/SP_UnloadGame): a reload is a fresh dlopen, never a reuse of dirty state.
-    // Platform-neutral: Android takes the identical path.
+    // Platform-neutral: every build takes the identical path.
     if(g_uilib){ dlclose(g_uilib); g_uilib=0; g_ux=0; }
 }
 extern "C" int  SPUI_IsActive(void){ return g_uiActive; }

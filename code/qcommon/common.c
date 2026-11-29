@@ -2398,25 +2398,11 @@ void Com_ExecuteCfg(void)
 		Cbuf_ExecuteText(EXEC_NOW, "exec autoexec.cfg\n");
 		Cbuf_Execute();
 
-#ifdef __ANDROID__
-		// One-time Android control/graphics defaults. autoexec.cfg runs every
-		// boot AFTER hmconfig.cfg, so putting binds/setas there would clobber
-		// anything the user changes in the settings menus. Instead the
-		// defaults live in android_defaults.cfg and are applied exactly once
-		// per defaults VERSION (bump when the shipped defaults change); from
-		// then on hmconfig.cfg (CVAR_ARCHIVE + saved binds) owns them.
-#define ANDROID_DEFAULTS_VERSION 4   // v4: re-assert defaults after stamp-persistence fix
-		if ( Cvar_VariableIntegerValue( "in_androidDefaults" ) < ANDROID_DEFAULTS_VERSION )
-		{
-			Cbuf_ExecuteText(EXEC_NOW, "exec android_defaults.cfg\n");
-			Cbuf_Execute();
-			Cvar_Get( "in_androidDefaults", "0", CVAR_ARCHIVE );
-			Cvar_Set( "in_androidDefaults", XSTRING( ANDROID_DEFAULTS_VERSION ) );
-		}
-#elif defined( ELITEFORCE ) && defined( __PSP2__ )
+#if defined( ELITEFORCE ) && defined( __PSP2__ )
 		// One-time PS Vita control defaults (key names from cl_keys.c / psp2_input.c:
-		// START=ESCAPE, SELECT=ENTER, right stick = look via the mouse path). Same
-		// one-shot stamp scheme as Android so Controls-menu rebinds persist.
+		// START=ESCAPE, SELECT=ENTER, right stick = look via the mouse path). Applied once
+		// per defaults VERSION via an archived stamp cvar (autoexec.cfg runs every boot
+		// AFTER efspconfig.cfg and would clobber user rebinds), so Controls-menu rebinds persist.
 #define VITA_DEFAULTS_VERSION 2   // v2: D-pad up = +info (mission objectives, Tab on PC)
 		if ( Cvar_VariableIntegerValue( "in_vitaDefaults" ) == 1 )
 		{
@@ -2455,12 +2441,11 @@ void Com_ExecuteCfg(void)
 			Cvar_Set( "in_vitaDefaults", XSTRING( VITA_DEFAULTS_VERSION ) );
 		}
 #elif defined( ELITEFORCE ) && defined( __linux__ )
-		// One-time DESKTOP input defaults: the same EF1 dual-analog gamepad
-		// binds the Android build installs, applied in code because the
-		// desktop port has no shipped baseEF/*.cfg (that directory is the
-		// user's retail data). Keyboard + mouse retail binds still come from
-		// the game's own default.cfg inside pak0.  Same one-shot stamp
-		// scheme as Android so user rebinds in the Controls menu persist.
+		// One-time DESKTOP input defaults: EF1 dual-analog gamepad binds, applied
+		// in code because the desktop port has no shipped baseEF/*.cfg (that
+		// directory is the user's retail data). Keyboard + mouse retail binds
+		// still come from the game's own default.cfg inside pak0.  Same one-shot
+		// stamp scheme as the Vita defaults so user rebinds in the Controls menu persist.
 #define DESKTOP_DEFAULTS_VERSION 1
 		if ( Cvar_VariableIntegerValue( "in_desktopDefaults" ) < DESKTOP_DEFAULTS_VERSION )
 		{
@@ -2946,16 +2931,11 @@ void Com_Init( char *commandLine ) {
 	// of the config file
 	cvar_modifiedFlags &= ~CVAR_ARCHIVE;
 
-#ifdef __ANDROID__
-	// Com_ExecuteCfg above may have just applied android_defaults.cfg (first
-	// boot or version bump). The flag clear above would silently drop the
-	// in_androidDefaults stamp — and every value the defaults set — from this
-	// session's hmconfig.cfg write, making the defaults re-apply (and clobber
+#if defined( ELITEFORCE ) && defined( __linux__ )
+	// Com_ExecuteCfg above may have just applied the one-time desktop input defaults. The flag
+	// clear above would silently drop the in_desktopDefaults stamp (and every value the defaults
+	// set) from this session's efspconfig.cfg write, making the defaults re-apply (and clobber
 	// user settings) every boot. Re-mark so the stamp persists.
-	if ( Cvar_VariableIntegerValue( "in_androidDefaults" ) )
-		cvar_modifiedFlags |= CVAR_ARCHIVE;
-#elif defined( ELITEFORCE ) && defined( __linux__ )
-	// Same persistence fix for the one-time desktop input defaults.
 	if ( Cvar_VariableIntegerValue( "in_desktopDefaults" ) )
 		cvar_modifiedFlags |= CVAR_ARCHIVE;
 #endif

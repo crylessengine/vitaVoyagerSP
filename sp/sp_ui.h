@@ -1,5 +1,5 @@
 // sp_ui.h — neutral interface between the engine (cl_*.c, HM headers) and the SP UI
-// bridge (sp_ui_bridge.cpp, SP UI headers). EF1's SP UI (libefui.so) is FAKK/Q2 direct-
+// bridge (sp_ui_bridge.cpp, SP UI headers). EF1's SP UI (libefui.so; efui.mod on the Vita) is FAKK/Q2 direct-
 // struct style: GetUIAPI() returns a uiexport_t; the engine passes a 59-fn uiimport_t.
 // This replaces the Holomatch vm/ui.qvm path so the real EF1 main menu is shown.
 // Plain int/char types only so both header worlds can include it.

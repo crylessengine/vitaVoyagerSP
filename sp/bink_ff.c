@@ -37,7 +37,7 @@
 #include <stdio.h>
 #define BLOG(...) do { printf( "[bink] " __VA_ARGS__ ); printf( "\n" ); } while (0)
 #else
-#include "sp_log.h"                        // logcat on Android, stderr on Linux
+#include "sp_log.h"                        // efsp.log on the Vita, stderr elsewhere
 #define BLOG(...) SP_LogI( "bink", __VA_ARGS__ )
 #endif
 

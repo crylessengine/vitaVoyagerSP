@@ -22,7 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // cl.input.c  -- builds an intended movement command to send to the server
 
 #include "client.h"
-#include "../../sp/sp_ui.h"   // EF1 SP native UI (libefui.so) drive hooks
+#include "../../sp/sp_ui.h"   // EF1 SP native UI (SP UI module) drive hooks
 
 unsigned	frame_msec;
 int			old_com_frameTime;

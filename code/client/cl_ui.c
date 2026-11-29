@@ -23,7 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "client.h"
 
 #include "../botlib/botlib.h"
-#include "../../sp/sp_ui.h"   // EF1 SP: native UI module (libefui.so) bridge, gated by `sp_ui` cvar
+#include "../../sp/sp_ui.h"   // EF1 SP: native UI module bridge, gated by `sp_ui` cvar
 
 extern	botlib_export_t	*botlib_export;
 
@@ -634,7 +634,7 @@ static int CL_GetUIScreenPlacement( void ) {
 	} else if ( cl_viewmode->integer == 5 ) {
 		placement = SCR_VERT_STRETCH | SCR_HOR_STRETCH;
 	} else if ( cl_viewmode->integer >= 4 ) {
-		// modes 4+ = the stretch family ("16:9 FILL" on the EF Android port):
+		// modes 4+ = the stretch family (the "16:9 FILL" aspect mode):
 		// the menu stretches to fill like the in-game HUD already does at
 		// mode >= 4 (EF's ui.qvm has no ui_new, so the old check left it
 		// pillarboxed). Range-based to match cl_scrn.c's CA_ACTIVE block.

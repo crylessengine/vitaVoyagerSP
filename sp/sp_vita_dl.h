@@ -3,7 +3,7 @@
 // On Vita the SP game module (efgame) and SP UI module (efui) ship as separate files
 // (modules/*.mod, loaded by sp_vita_loader.c; see Makefile MODULE_RULE). dlopen/dlclose/dlsym
 // are mapped onto a tiny registry in sp_vita_module.c, which emulates the "fresh module on every dlopen" semantics the
-// Android bridge relies on by restoring each module's writable sections to the snapshot
+// SP bridge relies on (as the retail Windows game gets from FreeLibrary/LoadLibrary) by restoring each module's writable sections to the snapshot
 // taken right after static initialization.
 #ifndef SP_VITA_DL_H
 #define SP_VITA_DL_H

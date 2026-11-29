@@ -4,8 +4,8 @@ sp_vita_loader.c - minimal runtime loader for the SP game modules (PS Vita).
 The SP game (efgame) and UI (efui) modules are built from Raven's Elite Force SP source,
 which is under the STEF Game Source License, not the GPL. They are therefore NOT linked
 into the GPL engine (eboot.bin); they ship as separate files and are loaded here at run
-time, the same arrangement as the Windows (efgamex86.dll) and Android (libefgame.so)
-builds. The engine and modules talk only through the GetGameAPI/GetUIAPI tables.
+time, the same arrangement as the retail Windows game (efgamex86.dll). On the Vita the module
+files are efgame.mod / efui.mod (registry keys "libefgame.so" / "libefui.so"). The engine and modules talk only through the GetGameAPI/GetUIAPI tables.
 
 Each module file is a stripped, partially linked ARM ELF relocatable object (ET_REL,
 "ld -r" output, Makefile MODULE_RULE). Loading:

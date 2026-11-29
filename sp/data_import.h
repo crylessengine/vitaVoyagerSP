@@ -2,7 +2,7 @@
 ===========================================================================
 Voyager Elite Force SP — desktop retail-data importer.
 
-The Android app (ImportActivity.java) is the behavioural authority: before
+The behaviour follows the original VoyagerSP-Android importer (see CREDITS.md): before
 the engine starts it makes sure the retail game files exist, asks the user
 for them if they do not, verifies them and copies them into its own
 baseEF/ directory. This module implements the same policy inside the

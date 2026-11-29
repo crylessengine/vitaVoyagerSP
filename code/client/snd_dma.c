@@ -358,8 +358,30 @@ int S_SoundDuration( sfxHandle_t sfxHandle ) {
 	if ( !s_soundStarted )                        return 0;
 	if ( sfxHandle < 0 || sfxHandle >= s_numSfx )  return 0;
 	if ( dma.speed <= 0 )                          return 0;
+	if ( !s_knownSfx[ sfxHandle ].inMemory && s_knownSfx[ sfxHandle ].soundName[0] )
+		S_memoryLoad( &s_knownSfx[ sfxHandle ] );   // lazily registered voice line (S_VitaLazyMP3)
 	return (int)( (double)s_knownSfx[ sfxHandle ].soundLength * 1000.0 / (double)dma.speed );
 }
+
+#ifdef __PSP2__
+// 1 if "name" resolves to an existing .mp3 (directly, or a missing .wav with an .mp3 next to it)
+// and lazy MP3 loading is enabled (s_vitaLazyMP3, default 1).
+static qboolean S_VitaLazyMP3( const char *name ) {
+	static cvar_t *lazy;
+	char alt[MAX_QPATH];
+	const char *ext = COM_GetExtension( name );
+	if ( !lazy ) lazy = Cvar_Get( "s_vitaLazyMP3", "1", CVAR_ARCHIVE );
+	if ( !lazy->integer ) return qfalse;
+	if ( !Q_stricmp( ext, "mp3" ) )
+		return FS_FOpenFileRead( name, NULL, qfalse ) > 0;
+	if ( !Q_stricmp( ext, "wav" ) && FS_FOpenFileRead( name, NULL, qfalse ) <= 0 ) {
+		COM_StripExtension( name, alt, sizeof( alt ) );
+		Q_strcat( alt, sizeof( alt ), ".mp3" );
+		return FS_FOpenFileRead( alt, NULL, qfalse ) > 0;
+	}
+	return qfalse;
+}
+#endif
 
 /*
 ==================
@@ -392,6 +414,14 @@ sfxHandle_t	S_Base_RegisterSound( const char *name, qboolean compressed ) {
 	sfx->inMemory = qfalse;
 	sfx->soundCompressed = compressed;
 
+#ifdef __PSP2__
+	// MP3 (voice lines): decode on first use instead of at level load. Levels register up to
+	// ~1500 voice lines and decoding them all took 20-60 s of every Vita level load, although
+	// most only play much later. S_StartSound/S_SoundDuration load a sound that is not in
+	// memory; existence is checked here so missing files still return 0 (EF behaviour).
+	if ( S_VitaLazyMP3( name ) )
+		return sfx - s_knownSfx;
+#endif
   S_memoryLoad(sfx);
 
 	if ( sfx->defaultSound ) {

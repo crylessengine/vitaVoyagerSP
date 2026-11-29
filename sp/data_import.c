@@ -2,8 +2,8 @@
 ===========================================================================
 Voyager Elite Force SP — desktop retail-data importer (engine side).
 
-Android parity authority: EFAndroid-SP/app/src/main/java/com/voyager/ef/
-ImportActivity.java.  On launch the app requires pak0.pk3 .. pak3.pk3 plus a
+Behaviour follows the original VoyagerSP-Android importer (see CREDITS.md).
+On launch the app requires pak0.pk3 .. pak3.pk3 plus a
 genuine retail efgamex86.dll, verifies them, copies them into its own
 baseEF/ and only then starts the engine.  This module runs the same flow
 inside the Linux binary, before SDL/Vulkan initialisation.
@@ -32,22 +32,6 @@ Design notes:
 */
 
 #include "data_import.h"
-
-#ifdef __ANDROID__
-
-/* Android has its own ImportActivity; the desktop importer is inert here. */
-int DataImport_PreInit(int *argc, char ***argv, dataImportResult_t *out)
-{
-	(void)argc;
-	(void)argv;
-	if (out) {
-		out->dataRoot[0] = '\0';
-		out->fullscreen = -1;
-	}
-	return -1;
-}
-
-#else /* !__ANDROID__ */
 
 #include <ctype.h>
 #include <errno.h>
@@ -246,7 +230,7 @@ static int di_pak_ok(const char *path)
 	return di_file_size(path) >= 1024;
 }
 
-/* efgamex86.dll: a plausible DOS/PE binary, exactly like the Android check
+/* efgamex86.dll: a plausible DOS/PE binary, exactly like the original VoyagerSP-Android check
    (>= 4096 bytes and the "MZ" header).  It is never loaded. */
 static int di_dll_ok(const char *path)
 {
@@ -1639,4 +1623,3 @@ int DataImport_PreInit(int *argc, char ***argv, dataImportResult_t *out)
 	}
 }
 
-#endif /* !__ANDROID__ */

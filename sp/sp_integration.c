@@ -1,10 +1,10 @@
 // sp_integration.c — HM-side glue: the SPR_* renderer wrappers (call the HM `re` refexport),
 // the `spmap` console command, and SP-mode state. Compiled with the HM engine headers.
 //
-// Dl_info/dladdr (the crash backtrace below) are guarded by __USE_GNU on glibc but exported
-// unconditionally by bionic, so the desktop build needs _GNU_SOURCE before any libc header.
+// Dl_info/dladdr (the crash backtrace below) are guarded by __USE_GNU on glibc, so non-Vita
+// builds need _GNU_SOURCE before any libc header.
 // This must stay the first thing in the file (a define after an include has no effect).
-#if !defined( __ANDROID__ ) && !defined( _GNU_SOURCE )
+#ifndef _GNU_SOURCE
 #	define _GNU_SOURCE
 #endif
 #include "../code/qcommon/q_shared.h"
@@ -19,7 +19,7 @@
 #include <unwind.h>
 #include <dlfcn.h>
 #endif
-#include "sp_log.h"     // logcat on Android, stderr on Linux (crash backtrace channel)
+#include "sp_log.h"     // efsp.log on the Vita, stderr elsewhere (crash backtrace channel)
 
 extern refexport_t re;        // the HM renderer (set up by the HM CL_InitRef)
 
@@ -27,7 +27,7 @@ void SP_DropHM_Activate(void); // Route b: SP path takes ownership of clc.state 
 void SP_AbortToMenu(void);     // recover a failed/stuck SP load back to the main menu (defined after client.h)
 
 // ---- crash backtrace logger: the engine never installs a SIGSEGV handler, so native crashes die
-// with no info. This logs a symbolized backtrace to logcat (tag crash) then re-raises. ----
+// with no info. This logs a symbolized backtrace to the SP log (tag crash) then re-raises. ----
 #ifdef EFSP_VITA
 // No dladdr/_Unwind_Backtrace symbolization on Vita; crash dumps (.psp2dmp) cover this.
 void SP_LogBacktrace(int sig){ SP_LogE("crash", "*** SIGNAL %d ***", sig); }
@@ -117,9 +117,9 @@ void SPR_LoadWorld(const char* n){ if(re.LoadWorld && Cvar_VariableIntegerValue(
 // re.BeginRegistration): CL_InitRenderer does re.BeginRegistration (-> R_Init, which clears
 // tr.worldMapLoaded so the new world loads without the "redundantly load world map" guard, tr_bsp.c)
 // AND re-registers the engine-persistent shaders R_Init just invalidated (charSetShader/whiteShader/
-// consoleShader + the Android touch-overlay shaders, cl_main.c:3278). The legacy per-map path runs this
+// consoleShader, cl_main.c CL_InitRenderer). The legacy per-map path runs this
 // via CL_StartHunkUsers; the Route-b SP path skipped it, so the 2nd world load (Load Game / transition)
-// errored AND would have left the HUD/console/touch shaders dangling.
+// errored AND would have left the HUD/console shaders dangling.
 // Per-map renderer reset, SPLIT into a GPU-teardown half and a re-init half so the SP transition can
 // run a Hunk_Clear() BETWEEN them. The renderer's image_t structs (and tr.images[] pointers) live in the
 // PERMANENT hunk; re.Shutdown(qfalse) walks that list to destroy each VkImage/VkImageView, so it MUST run
@@ -136,7 +136,7 @@ void SPR_ShutdownRenderer(void){
 }
 // SPR_InitRenderer: CL_InitRenderer -> re.BeginRegistration (R_Init clears tr.worldMapLoaded so the new
 // world loads) AND re-registers the engine-persistent shaders R_Init invalidated (charSet/white/console +
-// the Android touch-overlay shaders, cl_main.c:3278). Must be CL_InitRenderer, NOT a bare re.BeginRegistration.
+// the other persistent engine shaders, cl_main.c CL_InitRenderer). Must be CL_InitRenderer, NOT a bare re.BeginRegistration.
 void SPR_InitRenderer(void){
     extern void CL_InitRenderer(void);
     CL_InitRenderer();
@@ -408,15 +408,6 @@ void SP_DropHM_Activate(void){
     Key_SetCatcher( 0 );
     if( SPUI_IsActive() ) SPUI_SetActiveMenu( NULL );
     if( re.EndRegistration ) re.EndRegistration();
-    // Input P1-1: clear the sticky crouch-toggle on every load/transition activation. tc_crouchToggled is a
-    // libmain static that the engine's key-clear doesn't touch, so a level entered while crouch-toggled would
-    // invert the first CROUCH tap on the new map. (Touch fingers are released by IN_TouchReset on finger-up;
-    // this covers the cross-transition carry the audit flagged.)
-#ifdef __ANDROID__
-    // Touch-only: tc_crouchToggled is a static inside sdl_input.c's __ANDROID__ block (the
-    // on-screen crouch button), so the desktop build has no sticky toggle to clear.
-    { extern void IN_ClearCrouchToggle(void); IN_ClearCrouchToggle(); }
-#endif
 }
 
 // ---- load-failure recovery + watchdog (fixes the intermittent "load black screen") ----

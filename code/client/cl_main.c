@@ -22,7 +22,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 // cl_main.c  -- client main loop
 
 #include "client.h"
-#include "../../sp/sp_ui.h"   // EF1 SP native UI (libefui.so) drive hooks
+#include "../../sp/sp_ui.h"   // EF1 SP native UI (SP UI module) drive hooks
 #include <limits.h>
 #include <float.h>          // FLT_MAX: the "no upper/lower bound" sentinel, see CL_VK_CvarCheckRange
 
@@ -154,19 +154,11 @@ static void	*rendererLib = NULL;
 //
 // The cvar holds the bare backend name ("vulkan"); the file name is
 // platform-decorated because the two packagers differ:
-//   Linux   : renderer_vulkan.so        -- a plain file in Release/, found by
-//                                          Sys_LoadDll via Sys_BinaryPath()
-//   Android : librenderer_vulkan.so     -- an APK native library; Android's
-//                                          packager only accepts "lib<name>.so"
-//                                          and dlopen()s it by that bare name
-// There is no arch suffix: an APK is already split per ABI under lib/<abi>/, and
-// the desktop Release/ ships one architecture. (EF2's contract is
-// "renderer_<name>"; only the platform decoration differs.)
-#ifdef __ANDROID__
-#define RENDERER_MODULE_NAME "librenderer_"
-#else
+//   renderer_vulkan.so  -- a plain file beside the executable, found by
+//                          Sys_LoadDll via Sys_BinaryPath()
+// There is no arch suffix: one architecture per build. (EF2's contract is
+// "renderer_<name>".)
 #define RENDERER_MODULE_NAME "renderer_"
-#endif
 #define RENDERER_MODULE_EXT DLL_EXT
 
 // Renderer diagnostics that are NOT part of refexport_t. The client drives
@@ -1450,18 +1442,15 @@ void CL_ClearState (void) {
 
 	Com_Memset( &cl, 0, sizeof( cl ) );
 
-#ifndef __ANDROID__
 	/*
-	 * Desktop mouse-look safety net.  CL_MouseMove multiplies the delta by
+	 * Mouse-look safety net.  CL_MouseMove multiplies the delta by
 	 * cl.cgameSensitivity, which the cgame refreshes every frame through
 	 * CG_SETUSERCMDVALUE (cgi_SetUserCmdValue -> sp_bridge.cpp ->
 	 * CL_SetUserCmdValue) as cg.refdef.fov_y / 75.  A zero here would make
 	 * mouse look dead until the first cgame frame; start it at the neutral
-	 * 1.0 so the desktop path can never inherit the CL_ClearState zero.
-	 * (On Android this is left untouched to keep that build byte-identical.)
+	 * 1.0 so this path can never inherit the CL_ClearState zero.
 	 */
 	cl.cgameSensitivity = 1.0f;
-#endif
 }
 
 /*
@@ -3157,7 +3146,7 @@ void CL_NoteHealthyFrame( void ) {
 }
 
 // Build the give-up crash log (client context + renderer GPU/memory snapshot) and
-// write it to the game's home dir (the OBB dir on Android, next to qconsole.log and
+// write it to the game's home dir (next to qconsole.log and
 // saves) via the engine filesystem. MUST run BEFORE re.Shutdown, while the lost
 // device's bookkeeping is still live. msg receives the on-screen "returning to
 // menu" text with the saved location.
@@ -3181,10 +3170,10 @@ static void CL_BuildDeviceLostCrashLog( char *msg, int msgSize ) {
 	n += Com_sprintf( report + n, sizeof( report ) - n,
 		"\nPlease send this file to the developer so the GPU can be supported.\n" );
 
-	// Mirror the whole report to the console/logcat too (adb logcat, tag VoyagerSP).
+	// Mirror the whole report to the console log too.
 	Com_Printf( "%s", report );
 
-	// Write next to qconsole.log/saves in the game home (OBB) dir via the engine FS.
+	// Write next to qconsole.log/saves in the game home dir via the engine FS.
 	FS_WriteFile( fileName, report, n );
 
 	Com_sprintf( msg, msgSize,
@@ -3518,24 +3507,12 @@ void CL_InitRenderer( void ) {
 #endif
 	cls.whiteShader = re.RegisterShader( "white" );
 	cls.consoleShader = re.RegisterShader( "console" );
-#ifdef __ANDROID__
-	{
-		void CL_TouchRegisterShaders( void );
-		CL_TouchRegisterShaders( );   // touch UI textures, registered at init (not mid-frame)
-	}
-#endif
 	g_console_field_width = cls.glconfig.vidWidth / SMALLCHAR_WIDTH - 2;
 	g_consoleField.widthInChars = g_console_field_width;
 
 #ifdef USE_FLEXIBLE_DISPLAY
 	// update latched value at vid_restart
-#ifdef __ANDROID__
-	/* Default to mode 4 (stretch) so the 2D menu fills the screen, and drop
-	   CVAR_LATCH so it applies immediately (no vid_restart / stale-config race). */
-	cl_flexibleDisplay = Cvar_Get ("cl_flexibleDisplay", "4", CVAR_ARCHIVE);
-#else
 	cl_flexibleDisplay = Cvar_Get ("cl_flexibleDisplay", "1", CVAR_ARCHIVE | CVAR_LATCH);
-#endif
 #endif
 
 	CL_WindowResized( cls.glconfig.vidWidth, cls.glconfig.vidHeight );
@@ -3612,18 +3589,9 @@ CL_InitRef
 // --- stubs for renderervk (Vulkan) refimport additions lilium lacks ---
 static void CL_Stub_SetGamma( unsigned char r[256], unsigned char g[256], unsigned char b[256] ) { (void)r;(void)g;(void)b; }
 // NOT a stub anymore: renderervk polls this to skip rendering while the app
-// is backgrounded. Always returning qfalse defeated the Android lifecycle
-// guard — the renderer kept touching a destroyed Vulkan surface on app
-// switch/screen-off (intermittent surface-lost ERR_FATAL).
-#ifdef __ANDROID__
-qboolean Sys_AndroidBackgrounded( void );   // sdl_input.c, set synchronously by the SDL event filter
-#endif
+// is minimized (com_minimized).
 static qboolean CL_IsMinimized( void ) {
 	cvar_t *m = Cvar_Get( "com_minimized", "0", 0 );
-#ifdef __ANDROID__
-	if ( Sys_AndroidBackgrounded() )
-		return qtrue;
-#endif
 	return ( m && m->integer ) ? qtrue : qfalse;
 }
 static void CL_Stub_CvarSetGroup( cvar_t *var, int group ) { (void)var;(void)group; }
@@ -3698,14 +3666,8 @@ void GLimp_ShutdownRenderThread( void );
 static const char *const cl_rendererBackends[] = { "vulkan", "gles3", NULL };
 
 static void CL_RendererModuleFileName( const char *backend, char *out, size_t outSize ) {
-#ifdef __ANDROID__
-	// APK native libraries are named lib<name>.so and opening that bare name is
-	// what the Android dynamic linker resolves in the app's library directory.
-	Com_sprintf( out, outSize, "librenderer_%s.so", backend );
-#else
-	// Release/renderer_<name>.so beside the executable.
+	// renderer_<name>.so beside the executable.
 	Com_sprintf( out, outSize, "renderer_%s.so", backend );
-#endif
 }
 
 static qboolean CL_RendererBackendKnown( const char *backend ) {
@@ -3718,9 +3680,8 @@ static qboolean CL_RendererBackendKnown( const char *backend ) {
 	return qfalse;
 }
 
-// Is a module installed? Probing is a dlopen+dlclose, not a stat(), because on
-// Android the APK's native library directory is not reachable through
-// Sys_BinaryPath() (it is empty there). A module that exists but cannot be
+// Is a module installed? Probing is a dlopen+dlclose, not a stat(), so the
+// same search path as the real load is used. A module that exists but cannot be
 // resolved counts as unavailable: that is a broken install, and picking it
 // would only reach the same ERR_FATAL the loader would produce.
 static qboolean CL_RendererModuleLoadable( const char *backend ) {
@@ -3880,10 +3841,8 @@ void CL_InitRef( void ) {
 	// value); the fallbacks below only rescue a bad latched cvar.
 	cl_renderer = Cvar_Get("cl_renderer", "vulkan", CVAR_ARCHIVE | CVAR_LATCH);
 
-	// useSystemLib = qtrue: on Android the module is found by its bare
-	// "librenderer_<name>.so" name (the linker searches the app's native library
-	// directory); on Linux the bare name fails and Sys_LoadDll falls through to
-	// Sys_BinaryPath() and fs_basepath, which is where Release/ lives.
+	// useSystemLib = qtrue: try the bare module name first; if that fails Sys_LoadDll
+	// falls through to Sys_BinaryPath() and fs_basepath.
 	if ( !CL_LoadRendererModule( cl_renderer->string, dllName, sizeof( dllName ), &GetRefAPI ) ) {
 		Com_Printf( "failed:\n\"%s\"\n", Sys_LibraryError() );
 
@@ -4523,13 +4482,7 @@ void CL_Init( void ) {
 	Cvar_Get ("cg_stereoSeparation", "0", CVAR_ROM);
 
 #ifdef USE_FLEXIBLE_DISPLAY
-#ifdef __ANDROID__
-	/* Default to mode 4 (stretch) so the 2D menu fills the screen, and drop
-	   CVAR_LATCH so it applies immediately (no vid_restart / stale-config race). */
-	cl_flexibleDisplay = Cvar_Get ("cl_flexibleDisplay", "4", CVAR_ARCHIVE);
-#else
 	cl_flexibleDisplay = Cvar_Get ("cl_flexibleDisplay", "1", CVAR_ARCHIVE | CVAR_LATCH);
-#endif
 	cl_viewmode = cl_flexibleDisplay;
 	Cvar_CheckRange( cl_flexibleDisplay, 0, 6, qtrue );
 #endif

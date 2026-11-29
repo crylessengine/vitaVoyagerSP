@@ -19,6 +19,7 @@
 extern void S_RawSamples( int stream, int samples, int rate, int width, int channels,
                           const byte *data, float volume, int entityNum );
 extern void S_Update( void );
+extern int  Sys_Milliseconds( void );
 extern int  s_soundtime;
 extern int  s_paintedtime;
 extern int  s_rawend[];
@@ -35,6 +36,7 @@ static SceAvPlayerHandle s_player;
 static int  s_handle = -1;          // cinematic handle we are playing for, -1 = none
 static int  s_width, s_height;
 static int  s_primed;
+static int  s_endMsec;             // Sys_Milliseconds when the player reported the end, 0 = playing
 static char s_path[256];
 
 // ---- memory: generic from the heap, frames from GPU-mapped CDRAM blocks ----
@@ -135,6 +137,7 @@ static int VitaMovie_Start( void ) {
 		return 0;
 	}
 	s_primed = 0;
+	s_endMsec = 0;
 	return 1;
 }
 
@@ -176,8 +179,15 @@ int VitaMovie_Update( int handle, int silent, unsigned char **outBuf ) {
 	if ( !VitaMovie_Owns( handle ) )
 		return 0;
 
-	if ( !sceAvPlayerIsActive( s_player ) )
+	if ( !sceAvPlayerIsActive( s_player ) ) {
+		// The player goes inactive as soon as it has demuxed the end of the file, while up to
+		// s_mixahead of its audio is still queued in the raw stream: ending the cinematic now cut
+		// the last words/notes off. Keep the last frame up until that audio has been played.
+		if ( !s_endMsec ) s_endMsec = Sys_Milliseconds() ? Sys_Milliseconds() : 1;
+		if ( !silent && s_primed && s_rawend[0] > s_soundtime && Sys_Milliseconds() - s_endMsec < 3000 )
+			return 1;
 		return 0;
+	}
 
 	// audio: drain everything the player has ready into the raw stream
 	if ( !s_primed ) {

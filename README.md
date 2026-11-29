@@ -44,8 +44,15 @@ You need:
 Steps:
 
 1. Make sure `ur0:data/libshacccg.suprx` exists.
-2. Install `vitaVoyagerSP.vpk` with VitaShell.
-3. Copy the four pak files into `ux0:data/voyagersp/baseEF/`.
+2. Install `vitaVoyagerSP.vpk` with VitaShell. To download it straight to the Vita (Wi-Fi), open VitaShell's QR
+   scanner (**D-pad left + Circle**, VitaShell 1.97 or newer), scan the code below and confirm the install:
+
+   ![QR code: download the latest vitaVoyagerSP.vpk](docs/qr-latest.png)
+
+   (It links to https://github.com/crylessengine/vitaVoyagerSP/releases/latest/download/vitaVoyagerSP.vpk.)
+3. Copy the four pak files into `ux0:data/voyagersp/baseEF/`. If you already have the vitaVoyager (Holomatch)
+   port installed with its paks in `ux0:data/voyager/baseEF/`, you can skip this: the game uses those paks when
+   its own folder has none. Saves and settings still go to `ux0:data/voyagersp/`.
 4. Optional: convert the cutscenes (see below).
 5. Launch **Elite Force SP** from LiveArea.
 
@@ -193,7 +200,7 @@ The Vita has no general-purpose `dlopen` for C++ modules, so the port builds and
 2. Every symbol except the entry points is localized with `objcopy` and debug info is stripped. The result is the `.mod` file.
 3. At run time the loader puts the code into an executable memory block (`sceKernelAllocMemBlockForVM`, as the QVM JIT does) and the data into the heap, and applies the ARM relocations. The modules only import C/C++ runtime functions (libc, libm, libstdc++), which are resolved from a name table generated at build time (`tools/gen_spmod_syms.awk`). Static constructors run once after loading.
 
-The Android port unloads and reloads the game module on **every map change** (and the UI module on every UI reload), so each map starts with freshly zeroed globals. That copies the retail `stvoy.exe` behaviour (`FreeLibrary` + `LoadLibrary`), which the game code depends on. `dlopen`/`dlsym`/`dlclose` therefore map onto a small registry (`sp/sp_vita_dl.h`):
+The retail Windows game (`stvoy.exe`) unloads and reloads the game module on **every map change** (`FreeLibrary` + `LoadLibrary`), so each map starts with freshly zeroed globals, and the game code depends on that. The original VoyagerSP-Android port carried this over (unload/reload of the game module on every map change and of the UI module on every UI reload), and this port keeps it. `dlopen`/`dlsym`/`dlclose` therefore map onto a small registry (`sp/sp_vita_dl.h`):
 
 - The first open loads the module and snapshots its writable data, after its static constructors have run.
 - Every later open restores that snapshot. Restoring the post-constructor image, rather than zeroing, keeps empty STL containers valid.

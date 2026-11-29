@@ -34,7 +34,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #include "client.h"
 #include "snd_local.h"
 #include "../../sp/bink_ff.h"   // EF1 SP: Bink (.bik) movie support via FFmpeg
-#include "../../sp/sp_ui.h"     // EF1 SP native UI (libefui.so) drive hooks
+#include "../../sp/sp_ui.h"     // EF1 SP native UI (SP UI module) drive hooks
 
 #define MAXSIZE				8
 #define MINSIZE				4

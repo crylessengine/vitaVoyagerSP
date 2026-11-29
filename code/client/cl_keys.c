@@ -23,7 +23,7 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
 #ifdef __PSP2__
 #include <vitasdk.h>
 #endif
-#include "../../sp/sp_ui.h"   // EF1 SP native UI (libefui.so) drive hooks
+#include "../../sp/sp_ui.h"   // EF1 SP native UI (SP UI module) drive hooks
 
 /*
 
@@ -1348,8 +1348,7 @@ void CL_KeyDownEvent( int key, unsigned time )
 		return;
 	}
 
-#ifndef __ANDROID__
-	/* Weapon-fire force feedback (desktop): pulse the controller whenever the
+	/* Weapon-fire force feedback: pulse the controller whenever the
 	   first press of a key bound to +attack arrives, whether it came from the
 	   mouse, the keyboard or a gamepad trigger.  IN_Rumble is a no-op when no
 	   rumble-capable pad is open or in_rumble is 0. */
@@ -1359,7 +1358,6 @@ void CL_KeyDownEvent( int key, unsigned time )
 		if ( bind && !Q_stricmp( bind, "+attack" ) )
 			IN_Rumble( 0.35f, 0.12f, 90 );
 	}
-#endif
 
 	// send the bound action
 	CL_ParseBinding( key, qtrue, time );

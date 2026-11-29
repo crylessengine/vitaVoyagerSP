@@ -21,7 +21,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
-#include "sp_log.h"               // logcat on Android, stderr on Linux
+#include "sp_log.h"               // efsp.log on the Vita, stderr elsewhere
 
 // Save-game description typed in the EF Save menu (set by UII_SG_StoreSaveGameComment,
 // sp_ui_bridge.cpp). SP_SaveGame writes it into the COMM chunk so the Load list shows a name.
@@ -531,11 +531,12 @@ static void SP_UpdateVoiceOverride(void){
     }
 }
 
-// Fully UNLOAD libefgame so the next dlopen returns an OS-zeroed module. Retail reloads the game+cgame DLL
-// on every map (FreeLibrary+LoadLibrary), which is what produced "fresh per-map state" — code never bulk-
-// memsets cg/cgs/level. This port previously REUSED the .so, so every global the authors assumed the loader
-// would zero leaked across missions (player_locked, in_camera, numKnownAnimFileSets, numBoltOns, iCGResetCount,
-// ...). libefgame is dlopen'd RTLD_NOW WITHOUT RTLD_GLOBAL, so dlclose truly unloads -> next dlopen = fresh BSS.
+// Fully UNLOAD libefgame (efgame.mod on the Vita) so the next dlopen returns a pristine module. Retail reloads
+// the game+cgame DLL on every map (FreeLibrary+LoadLibrary), which is what produced "fresh per-map state" — code
+// never bulk-memsets cg/cgs/level. Reusing the module would leak every global the authors assumed the loader
+// would zero across missions (player_locked, in_camera, numKnownAnimFileSets, numBoltOns, iCGResetCount,
+// ...). On the Vita the module registry (sp_vita_module.c) restores the post-constructor snapshot of
+// .data/.bss on each dlopen, so the next dlopen = fresh globals.
 // Forward decls for the New-Game-respawn hunk/GPU reclaim (C1) — same proven teardown SP_FinishTransition uses.
 extern "C" void SPR_ShutdownRenderer(void);
 extern "C" void SPR_InitRenderer(void);
@@ -601,7 +602,7 @@ extern "C" qboolean SP_SpawnServer( const char *mapname ){
     // ge->Init without ge->Shutdown leaves stale game state (corrupted level/entity/ICARUS state ->
     // e.g. tutorial scripts/target_scriptrunner failing to spawn). Reuses the loaded libefgame.so.
     // The prior module (if any) was already dlclose'd+reloaded by SP_LoadGame (always called before
-    // SP_SpawnServer), so all game/cgame globals are freshly OS-zeroed — no in-place teardown needed.
+    // SP_SpawnServer), so all game/cgame globals are back at their post-constructor snapshot — no in-place teardown needed.
     char bsp[256]; snprintf(bsp,sizeof(bsp),"maps/%s.bsp", mapname);
     // C1 (unbounded-leak fix): retail SV_SpawnServer reclaims the permanent hunk + collision map on EVERY
     // spawn (Hunk_Clear+CM_ClearMap). The Route-b New-Game path (SP_LoadGame->SP_SpawnServer->SP_StartClient)
@@ -638,14 +639,14 @@ extern "C" qboolean SP_SpawnServer( const char *mapname ){
     memset(g_entPortalOpen, 0, sizeof(g_entPortalOpen));  // New Game: CM (re)loaded -> all areaportals start sealed
     Cvar_Set( "cl_paused", "0" );   // EF1 SP 1:1: retail SV_SpawnServer unpauses every spawn (sv_init.c:464)
     memset(g_voiceEnd, 0, sizeof(g_voiceEnd)); memset(g_sOverride, 0, sizeof(g_sOverride)); // fresh map: no stale voices
-    // BRIDGE-side statics dlclose does NOT touch (these live in libmain, not libefgame) — reset per map:
+    // BRIDGE-side statics dlclose does NOT touch (these live in the engine, not in libefgame) — reset per map:
     memset(g_entClip, 0, sizeof(g_entClip)); g_svCmdSeq = 0; g_snapNum = 1; g_cmdNum = 1;
     // Reset the snapshot ring + cadence accumulator so no stale snap from the previous map is served
     // (a stale high-numbered snap would spuriously trip the cgame's CG_RestartLevel / replay old events).
     memset(g_snapHist, 0, sizeof(g_snapHist)); g_snapBaseTime = 0; g_simResidual = 0;
     strncpy(g_curMap, mapname, sizeof(g_curMap)-1); g_curMap[sizeof(g_curMap)-1]=0;
     // Per-map clear of the configstring table (retail SV_SpawnServer memsets the whole table each spawn).
-    // g_configstrings lives in libmain and is NOT zeroed by the per-map libefgame dlclose, so without this it
+    // g_configstrings lives in the engine and is NOT reset by the per-map libefgame dlclose, so without this it
     // accumulates across maps -> model/sound indices drift map-to-map (the borg2 axis-prop class of bug) and
     // dataCount climbs toward MAX_GAMESTATE_CHARS (observed 3133->6656 over borg2->holodeck->voy1). ge->Init
     // below re-registers THIS map's models/sounds fresh. (The LOAD path never comes through SP_SpawnServer —
@@ -677,7 +678,7 @@ extern "C" void SP_RunFrames( int n ){
 // =====================================================================================
 //  CLIENT / CGAME side — loopback driver + cgame->engine syscall dispatcher.
 //  Renderer/sound are stubbed in this increment (validates cgame loop + struct reconcile
-//  headlessly). Real renderervk/sound get wired in the APK phase.
+//  headlessly). Real renderer/sound get wired in a later phase.
 // =====================================================================================
 static glconfig_t g_glconfig;
 static void SP_FillGlConfig(void);   // fwd: defined near SP_StartClient; called from SP_FinishTransition too
@@ -1051,7 +1052,7 @@ static intptr_t SP_CgameSyscall( intptr_t cmd, ... ){
     case CG_S_UPDATEENTITYPOSITION: SPR_S_UpdateEntityPosition((int)A(0),(const float*)P(1)); return 0;
     case CG_S_RESPATIALIZE:       SPR_S_Respatialize((int)A(0),(const float*)P(1),(float(*)[3])P(2),(int)A(3)); return 0;
     case CG_S_STARTBACKGROUNDTRACK: SPR_S_StartBackgroundTrack((const char*)P(0),(const char*)P(1)); return 0;
-    // force-feedback (DirectInput joystick rumble; irrelevant on Android) -> no-op
+    // force-feedback (DirectInput joystick rumble; irrelevant on the Vita) -> no-op
     case CG_FF_STARTFX: case CG_FF_ENSUREFX: case CG_FF_STOPFX: case CG_FF_STOPALLFX: return 0;
     // ambient-sound sets: real AS_* subsystem (sound/sound.txt), ported from the retail engine (see above).
     case CG_AS_PARSESETS:         SP_AS_ParseSets(); return 0;
@@ -1145,8 +1146,8 @@ extern "C" qboolean SP_FinishTransition(void){
     // straight from the boot main menu with no New Game first — the autoexec no longer auto-loads a map,
     // so libefgame.so was never dlopen'd. Previously ge==NULL made this bail silently, then
     // SP_DropHM_Activate set clc.state=CA_ACTIVE with no game -> client spun (MAX_PACKET_USERCMDS) -> hang.
-    SP_LoadGame("libefgame.so");        // UNCONDITIONAL reload: dlclose+dlopen -> OS re-zeroes ALL game+cgame
-                                        // globals (retail's per-map DLL reload). s_sgFile is a bridge FS handle,
+    SP_LoadGame("libefgame.so");        // UNCONDITIONAL reload: dlclose+dlopen -> module registry restores ALL game+cgame
+                                        // globals to the post-constructor snapshot (retail's per-map DLL reload). s_sgFile is a bridge FS handle,
                                         // so the open save survives -> ge->ReadLevel below restores the saved
                                         // state into the fresh module. SP_UnloadGame already did the teardown.
     if(!ge || !g_vmMain){ blog("SP_FinishTransition: game module failed to load -> abort\n"); return qfalse; }

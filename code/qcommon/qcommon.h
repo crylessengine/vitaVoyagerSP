@@ -647,9 +647,8 @@ issues.
   #	define Q3CONFIG_CFG "efspconfig_server.cfg"
   #else
   // SP port (Route b): own config, NOT the Holomatch "hmconfig.cfg". A fresh
-  // SP-named file is created+owned by the app in its OBB dir, so user settings
-  // and gamepad/touch rebinds actually persist (the pushed hmconfig.cfg was
-  // shell-owned and read-only to the app, so writes to it failed).
+  // SP-named file is created+owned by the app in its own data dir, so user settings
+  // and gamepad rebinds actually persist.
   #	define Q3CONFIG_CFG "efspconfig.cfg"
   #endif
 #else

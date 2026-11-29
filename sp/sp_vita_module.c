@@ -1,7 +1,7 @@
 // sp_vita_module.c — dlopen/dlsym/dlclose stand-in for the SP bridge (PS Vita), see sp_vita_dl.h.
 //
-// The Android port dlclose()s and re-dlopen()s libefgame.so on every map (and libefui.so on
-// every UI reload) so the module comes back with pristine globals: retail EF1 SP did
+// The SP bridge dlclose()s and re-dlopen()s libefgame.so (efgame.mod) on every map (and libefui.so
+// on every UI reload) so the module comes back with pristine globals: retail EF1 SP did
 // FreeLibrary+LoadLibrary per map and the game code relies on that (it never bulk-resets
 // cg/cgs/level and many file-scope statics).
 //
